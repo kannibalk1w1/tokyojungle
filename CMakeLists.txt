@@ -51,9 +51,17 @@ file(GLOB_RECURSE GENERATED_SOURCES CONFIGURE_DEPENDS
 # TJ_ENABLE_GENERATED_VM_FAST_ACCESS=OFF to retain runtime VM diagnostic hooks.
 file(GLOB GENERATED_PPU_SOURCES CONFIGURE_DEPENDS
     "${GENERATED_DIR}/ppu_recomp_*.cpp")
-if(TJ_ENABLE_GENERATED_VM_FAST_ACCESS AND WIN32 AND GENERATED_PPU_SOURCES)
+if(TJ_ENABLE_GENERATED_VM_FAST_ACCESS AND GENERATED_PPU_SOURCES)
     set_source_files_properties(${GENERATED_PPU_SOURCES} PROPERTIES
         COMPILE_DEFINITIONS TJ_GENERATED_VM_FAST_ACCESS)
+    if(NOT MSVC)
+        # The lifter's ppu_recomp.h declares the runtime accessors and its own
+        # ppu_context, and does not include recomp_bridge.h: force-include it,
+        # then the inline accessors that turn those declarations into macros.
+        set_property(SOURCE ${GENERATED_PPU_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+            -include ${GENERATED_DIR}/ppu_recomp.h
+            -include ${CMAKE_SOURCE_DIR}/src/tj_generated_vm_fast.h)
+    endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         if(MSVC)
             set(TJ_GENERATED_PPU_COMPILE_OPTIONS
@@ -272,6 +280,54 @@ if(TJ_ENABLE_SPU)
     if(NOT TJ_ENABLE_SPU_LS_DIAGNOSTICS)
         set_property(SOURCE ${TJ_SPU_LIFTED} APPEND PROPERTY
             COMPILE_DEFINITIONS SPU_DISABLE_LS_DIAGNOSTICS)
+    endif()
+    # Fused SPU images: ps3recomp/tools/fuse_spu_blocks.py joins the lifted basic
+    # blocks of each SPURS job into whole functions on AVX2 registers. The lifted
+    # originals stay in the build: they handle computed branches to blocks that
+    # are not fused entry points, and TJ_SPU_FUSE=0 at run time selects them.
+    option(TJ_ENABLE_SPU_FUSE "Build fused SPU job images (x86-64-v3 hosts, Clang)" OFF)
+    option(TJ_ENABLE_SPU_VERIFY
+        "DIAGNOSTIC ONLY: TJ_SPU_VERIFY=<n> replays every n-th job on the lifted original" OFF)
+    if(TJ_ENABLE_SPU_FUSE)
+        if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR MSVC)
+            message(FATAL_ERROR "TJ_ENABLE_SPU_FUSE needs a GNU-style Clang")
+        endif()
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        set(TJ_SPU_FUSER "${PS3RECOMP_DIR}/tools/fuse_spu_blocks.py")
+        file(STRINGS "${CMAKE_SOURCE_DIR}/src/gen/spu_workloads.c" TJ_SPU_FP_LINES
+             REGEX "^#define TJ_[A-Z0-9]+_FP ")
+        # The two tasks (taskset images 14 and 15) keep the lifted code.
+        foreach(TJ_SPU_SRC IN LISTS TJ_SPU_LIFTED)
+            get_filename_component(TJ_SPU_DIR "${TJ_SPU_SRC}" DIRECTORY)
+            get_filename_component(TJ_SPU_NAME "${TJ_SPU_DIR}" NAME)
+            if(NOT TJ_SPU_NAME MATCHES "job")
+                continue()
+            endif()
+            string(TOUPPER "${TJ_SPU_NAME}" TJ_SPU_UPPER)
+            string(REGEX MATCH "TJ_${TJ_SPU_UPPER}_FP +0x([0-9A-F]+)" _ "${TJ_SPU_FP_LINES}")
+            file(GLOB TJ_SPU_IMAGE "${CMAKE_SOURCE_DIR}/generated/spu_images/spujob_${CMAKE_MATCH_1}_*.bin")
+            set(TJ_SPU_IMAGE_ARGS "")
+            if(TJ_SPU_IMAGE)
+                set(TJ_SPU_IMAGE_ARGS --image "${TJ_SPU_IMAGE}")
+            endif()
+            set(TJ_SPU_OUT "${CMAKE_BINARY_DIR}/spu_fused/${TJ_SPU_NAME}.c")
+            add_custom_command(OUTPUT "${TJ_SPU_OUT}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/spu_fused"
+                COMMAND "${Python3_EXECUTABLE}" "${TJ_SPU_FUSER}" "${TJ_SPU_SRC}"
+                        -o "${TJ_SPU_OUT}" ${TJ_SPU_IMAGE_ARGS}
+                DEPENDS "${TJ_SPU_FUSER}" "${TJ_SPU_SRC}" ${TJ_SPU_IMAGE} VERBATIM)
+            set_source_files_properties("${TJ_SPU_OUT}" PROPERTIES
+                INCLUDE_DIRECTORIES "${TJ_SPU_DIR};${PS3RECOMP_DIR}/runtime/spu"
+                COMPILE_DEFINITIONS "SPU_USE_DISPATCH_MT;SPU_DISABLE_TRACE;SPU_DISABLE_LS_DIAGNOSTICS"
+                COMPILE_OPTIONS "-march=x86-64-v3;-ffp-contract=off;-Wno-unused-function;-Wno-unused-label")
+            list(APPEND TJ_SPU_SOURCES "${TJ_SPU_OUT}")
+        endforeach()
+        set_property(SOURCE "${CMAKE_SOURCE_DIR}/src/gen/spu_workloads.c" APPEND PROPERTY
+            COMPILE_DEFINITIONS TJ_SPU_FUSED)
+        message(STATUS "fused SPU jobs: ON")
+    endif()
+    if(TJ_ENABLE_SPU_VERIFY)
+        target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_SPU_VERIFY)
     endif()
 else()
     set(TJ_SPU_SOURCES "")

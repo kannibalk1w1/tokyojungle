@@ -11,22 +11,25 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    bridge = (ROOT / "src/recomp_bridge.h").read_text(encoding="utf-8")
-    start = bridge.index("#if defined(TJ_GENERATED_VM_FAST_ACCESS)")
-    body = bridge[bridge.index("\n", start) + 1:bridge.index("#define vm_read8", start)]
+    header = (ROOT / "src/tj_generated_vm_fast.h").read_text(encoding="utf-8")
+    # The accessor definitions only: the stubs below stand in for the runtime.
+    start = header.index("static inline bool tj_generated_vm_store_is_watched")
+    body = header[start:header.index("#define vm_read8", start)]
     source = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if defined(_MSC_VER)
 #include <intrin.h>
+#endif
+#define tj_bswap16 __builtin_bswap16
+#define tj_bswap32 __builtin_bswap32
+#define tj_bswap64 __builtin_bswap64
 static uint8_t memory[256];
 static uint8_t* vm_base=memory;
 static uint64_t ppu_wwatch_word=UINT64_MAX;
 static unsigned calls, last_width, checks, failures;
 static uint64_t last_addr, last_value;
-static uint16_t ps3_bswap16(uint16_t x) { return __builtin_bswap16(x); }
-static uint32_t ps3_bswap32(uint32_t x) { return __builtin_bswap32(x); }
-static uint64_t ps3_bswap64(uint64_t x) { return __builtin_bswap64(x); }
 static uint32_t vm_read32(uint64_t) { return 0; }
 static void external_store(uint64_t addr, uint64_t value, unsigned width) {
     ++calls; last_addr=addr; last_value=value; last_width=width;
