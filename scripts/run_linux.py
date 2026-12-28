@@ -67,7 +67,8 @@ def main(argv=None):
         if disable_mlaa:
             plan['environment']['TJ_DISABLE_MLAA'] = '1'
             plan['environment']['PS3RECOMP_VK_POST_AA'] = 'fxaa'
-        for key in ('PS3RECOMP_VK_RENDER_SCALE','VK_DRAW_BATCH','PS3RECOMP_FULLSCREEN','TJ_FLIP_PROMOTE','TJ_FLIP30_LIMIT','TJ_FLIP_HOLD30'):
+        for key in ('PS3RECOMP_VK_RENDER_SCALE','VK_DRAW_BATCH','PS3RECOMP_VK_KICK',
+                    'PS3RECOMP_VKB_LAZY_TEXTURE_RELEASE','PS3RECOMP_FULLSCREEN','TJ_FLIP_PROMOTE','TJ_FLIP30_LIMIT','TJ_FLIP_HOLD30'):
             if key in env:
                 plan['environment'][key] = env[key]
         if args.dry_run:

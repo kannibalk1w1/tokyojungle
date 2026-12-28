@@ -165,9 +165,12 @@ def clean_launch_environment(paths, prepared, saves, profile, disable_mlaa=False
     if render_scale > 1:
         # Targets at 2x-4x the PS3's size; the guest keeps its own coordinates.
         env['PS3RECOMP_VK_RENDER_SCALE'] = str(render_scale)
-        # One submission per batch of draws instead of a GPU wait per draw:
-        # the larger targets made those waits cost the frame rate.
-        env['VK_DRAW_BATCH'] = '1'
+    # One submission per batch of draws instead of a GPU wait per draw.
+    env['VK_DRAW_BATCH'] = '1'
+    if profile == 'development':
+        # Hand batches to the GPU early and do not wait for it at texture-read
+        # releases.
+        env.update(PS3RECOMP_VK_KICK='1',PS3RECOMP_VKB_LAZY_TEXTURE_RELEASE='1')
     if fullscreen:
         env['PS3RECOMP_FULLSCREEN'] = '1'
     if fps not in (30,60):
