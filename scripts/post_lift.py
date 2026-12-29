@@ -326,12 +326,24 @@ CAMERA_SITE = (
     ))
 CAMERA_MARK = CAMERA_SITE[3]
 
+# The RESULT screen after a run offers to send the score to the old online
+# ranking, and asks to sign in to PlayStation Network first. That service is
+# gone here, so "Yes" only asked again. func_00115CAC runs the offer: step 0xA
+# asks, "No" goes to step 0x6E, which finishes the screen. Answer "No" for the
+# player. The score itself is saved, and sent to RecompAchievements, before.
+RANKING_OFFER_SITE = (
+    "00115CAC", b"ctx->gpr[10] = vm_read32(ctx->gpr[3] + 0x39A8);", False,
+    "tj-no-ranking-offer", (
+        "        if ((uint32_t)ctx->gpr[10] == 0xA) ctx->gpr[10] = 0x6E;",
+    ))
+RANKING_OFFER_MARK = RANKING_OFFER_SITE[3]
 
-def patch_camera_file(path):
-    """Insert the camera hook; 1 when `path` holds it."""
+
+def patch_site_file(path, site):
+    """Insert one hook site; 1 when `path` holds it."""
     with open(path, "rb") as src:
         original = src.read()
-    data, hit = patch_hook_site(original, *CAMERA_SITE)
+    data, hit = patch_hook_site(original, *site)
     if data != original:
         with open(path, "wb") as dst:
             dst.write(data)
@@ -812,7 +824,7 @@ def place_for_input(ident):
     Returns {hook key: reason} for diagnostic seams the input declares
     unplaced. Any other address outside a verified band raises."""
     global HEAP_PATCHES, VRFIZ_PATCHES, FADE_TRACE_SITES, GEOMETRY_PRODUCER_SITES
-    global PROMPT_TEXT_SITE, CAMERA_SITE
+    global PROMPT_TEXT_SITE, CAMERA_SITE, RANKING_OFFER_SITE
     identity.activate(ident)
     if ident.is_reference:
         return {}
@@ -835,6 +847,7 @@ def place_for_input(ident):
     GEOMETRY_PRODUCER_SITES = {ident.hex(a): v for a, v in GEOMETRY_PRODUCER_SITES.items()}
     PROMPT_TEXT_SITE = (ident.hex(PROMPT_TEXT_SITE[0]),) + PROMPT_TEXT_SITE[1:]
     CAMERA_SITE = (ident.hex(CAMERA_SITE[0]),) + CAMERA_SITE[1:]
+    RANKING_OFFER_SITE = (ident.hex(RANKING_OFFER_SITE[0]),) + RANKING_OFFER_SITE[1:]
     return unplaced
 
 
@@ -972,12 +985,13 @@ def patch_all():
             done.add(MLAA_SKIP_ADDR)
         if patch_prompt_text_file(path):
             done.add(PROMPT_TEXT_MARK)
-        if patch_camera_file(path):
-            done.add(CAMERA_MARK)
+        for site in (CAMERA_SITE, RANKING_OFFER_SITE):
+            if patch_site_file(path, site):
+                done.add(site[3])
     want = set(CRT_SKIPS) | set(HEAP_PATCHES) | set(VRFIZ_PATCHES) | set(GEOMETRY_PRODUCER_SITES) | {TASK_WAKE_ADDR, TASK_SIGNAL_ADDR, COMPLETION_WAIT_ADDR, SCENE_STATE_ADDR,
         FADE_STATE_ADDR, NO_MEDIA_COMPLETE_ADDR, TITLE_STATE_ADDR,
         TITLE_GATE_SCENE_KEY, TITLE_GATE_INPUT_KEY, MAIN_MENU_GATE_KEY, MLAA_SKIP_ADDR,
-        PROMPT_TEXT_MARK, CAMERA_MARK}
+        PROMPT_TEXT_MARK, CAMERA_MARK, RANKING_OFFER_MARK}
     want -= set(unplaced)
     print("post_lift: %d/%d patches; vector-minmax-be %d patches" %
           (len(done), len(want), vector_minmax_changed))
