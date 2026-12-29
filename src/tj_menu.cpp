@@ -305,7 +305,8 @@ void scores_frame(uint32_t mode)
     else if (mode == 2 && menus) { menus = false; s_run_start = now_ms(); }
     const uint32_t bits = vm_read32(RUN + 0x187C);
     float survived; memcpy(&survived, &bits, 4);
-    const bool refuse = s_cheated || (mark && survived > (float)(now_ms() - s_run_start) / 1000.0f + 5.0f);
+    const float played = (float)(now_ms() - s_run_start) / 1000.0f;
+    const bool refuse = s_cheated || (mark && survived > played + 5.0f);
     bool refused = false;
     const uint32_t points = vm_read32(RUN + 0x1878);
     for (uint32_t i = 0; i < BOARDS; i++) {
@@ -334,12 +335,12 @@ void scores_frame(uint32_t mode)
             for (uint32_t k = 0; k < SAVED_WORDS; k++) vm_write32(saved + k * 4, old.saved[k]);
             for (uint32_t k = 0; k < 2; k++) vm_write32(date + k * 4, old.date[k]);
             vm_write8(used, old.used);
-            fprintf(stderr, "[TJ-SCORE] cheats were used: %u not kept on the game's board %u\n", score, i);
+            fprintf(stderr, "[TJ-SCORE] cheats were used: %u not kept on the game's board %u (survived %.0f s, played %.0f s)\n", score, i, survived, played);
             continue;
         }
         if (fresh && i >= SINGLE && score <= 0x7FFFFFFFu) {
             rl_ach_lboard(1 + i - SINGLE, (int32_t)score);
-            fprintf(stderr, "[TJ-SCORE] new best on board %u: %u\n", 1 + i - SINGLE, score);
+            fprintf(stderr, "[TJ-SCORE] new best on board %u: %u (survived %.0f s, played %.0f s)\n", 1 + i - SINGLE, score, survived, played);
         }
         old = now;
     }
