@@ -102,7 +102,7 @@ def check_prerequisites() -> bool:
 def main():
     parser = argparse.ArgumentParser(description="Tokyo Jungle binary analysis pipeline")
     parser.add_argument("--tools-dir", type=Path, help="Path to ps3recomp tools/ directory")
-    parser.add_argument("--skip-to", choices=["functions", "opds", "imports", "lift", "post", "names"],
+    parser.add_argument("--skip-to", choices=["functions", "opds", "imports", "lift", "post", "names", "split"],
                         help="Skip to a specific pipeline stage")
     parser.add_argument("--dry-run", action="store_true", help="Print commands without executing")
     parser.add_argument("--jobs", type=int, default=None,
@@ -167,6 +167,9 @@ def main():
         # Header only: src/ is never rewritten by the pipeline.
         ("names", str(PROJECT_ROOT / "scripts" / "fix_import_slots.py"), ["--header-only"],
          "Phase 6: Import slot names header"),
+
+        ("split", str(PROJECT_ROOT / "scripts" / "split_ppu.py"), [],
+         "Phase 7: Splitting the PPU code for a parallel build"),
     ]
 
     # Skip stages if requested

@@ -378,6 +378,8 @@ add_executable(tokyojungle
 )
 if(NOT WIN32)
     target_sources(tokyojungle PRIVATE src/tj_menu.cpp src/tj_trophies.cpp)   # in-game settings menu (SDL pad hook)
+    set(TJ_VERSION "0.0.0" CACHE STRING "Version reported to RecompLauncher")
+    set_property(SOURCE src/tj_menu.cpp APPEND PROPERTY COMPILE_DEFINITIONS "TJ_VERSION=\"${TJ_VERSION}\"")
     # Trophies in RecompLauncher (Recomp Achievements); does nothing when started without it.
     set(TJ_RECOMP_ACHIEVEMENTS_DIR "${CMAKE_SOURCE_DIR}/../research/RecompAchievements/sdk" CACHE PATH
         "sdk folder of github.com/elripalda/RecompAchievements")

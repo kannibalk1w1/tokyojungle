@@ -66,6 +66,10 @@ extern "C" int cellSaveData_busy(void);
 
 // vm_base definition (declared extern in vm.h)
 uint8_t* vm_base = nullptr;
+#ifdef TJ_VM_BASE_ALIAS
+/* The same alias as the linker's --defsym=tj_vm_base_const=vm_base, for linkers without it. */
+__asm__(".globl tj_vm_base_const\n.set tj_vm_base_const, vm_base\n");
+#endif
 
 #ifndef _WIN32
 /* Signal context only records a request. No logging, locks, guest calls or
