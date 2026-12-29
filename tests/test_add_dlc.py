@@ -57,9 +57,12 @@ class AddDlc(unittest.TestCase):
             self.run_one(self.ID, self.SLOT, 2)
         self.assertFalse((self.assets / self.SLOT).exists())
 
-    def test_other_region_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "only the EU release"):
-            self.run_one("UP9000-NPUA80523_00-DLC1000000000010", self.SLOT, 3)
+    def test_us_package_fills_the_same_slot(self):
+        self.assertEqual(self.run_one("UP9000-NPUA80523_00-DLC1000000000010", self.SLOT, 3), ["0001"])
+
+    def test_other_games_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "not Tokyo Jungle"):
+            self.run_one("UP9000-NPUA12345_00-DLC1000000000010", self.SLOT, 3)
 
     def test_other_files_are_refused(self):
         with self.assertRaisesRegex(ValueError, "no Tokyo Jungle DLC"):

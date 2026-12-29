@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Install the user's own Tokyo Jungle DLC (EU, NPEA00275) into the game folder.
+"""Install the user's own Tokyo Jungle DLC into the game folder.
 
     add_dlc.py --game <prepared game folder> <folder or .pkg/.rap files>...
 
 The game has 21 DLC slots. Each is one licence file, USRDIR/data/dlc/dlcXXXX.edat,
 that unlocks an animal or costume. A .rap belongs to a .pkg by its name (the
 content ID, or the same name as the package). Nothing is unlocked without its
-package and licence. Keys are never printed or stored.
+package and licence. European (NPEA00275) and North American (NPUA80523)
+packages hold the same slot files; sumeriangod/TokyoJungleRecomp reports a North
+American one working in the European game. Keys are never printed or stored.
 """
 import argparse
 import os
@@ -20,6 +22,7 @@ import tempfile
 import prepare_native_inputs as native
 from rap_license import rap_to_klicensee
 
+RELEASES = (native.EXPECTED_ID, "NPUA80523")
 SLOTS = {"USRDIR/data/dlc/dlc%04X.edat" % n for n in (*range(0x0000, 0x000C), *range(0x1000, 0x1009))}
 
 
@@ -50,8 +53,8 @@ def licence_key(raps, content_id, pkg, key_vault_h):
 def install(pkg, raps, assets, key_vault_h=None):
     """Install one package; return the slots it filled."""
     package = native.Package(pkg)
-    if native.EXPECTED_ID not in package.content_id:
-        raise ValueError("is for %s; only the EU release (%s) works" % (package.content_id, native.EXPECTED_ID))
+    if not any(release in package.content_id for release in RELEASES):
+        raise ValueError("is for %s, not Tokyo Jungle (%s)" % (package.content_id, " or ".join(RELEASES)))
     names = [n for n in package.entries if n in SLOTS]
     if not names:
         raise ValueError("holds no Tokyo Jungle DLC licence file")
