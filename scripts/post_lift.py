@@ -819,6 +819,11 @@ PLAIN_CTX = b"(ppu_context* ctx) {\n"
 NO_OVERLAP_CTX = b"(ppu_context* __restrict ctx) {\n"
 
 
+BASE_DECL = b'extern "C" uint8_t* vm_base;\n'
+# tj_generated_vm_fast.h may define vm_base as a constant with its own declaration.
+GUARDED_BASE_DECL = b"#ifndef vm_base\n" + BASE_DECL + b"#endif\n"
+
+
 def mark_no_overlap(on):
     """Tell the compiler, function by function, that guest memory never overlaps
     the register file, so it need not
@@ -829,22 +834,44 @@ def mark_no_overlap(on):
     for path in glob.glob(RECOMP_GLOB):
         with open(path, "rb") as f:
             text = f.read()
-        lines = text.splitlines(keepends=True)
+        guarded = text.replace(GUARDED_BASE_DECL, BASE_DECL)
+        if on:
+            guarded = guarded.replace(BASE_DECL, GUARDED_BASE_DECL, 1)
+        lines = guarded.splitlines(keepends=True)
         for i, line in enumerate(lines):
             if line.startswith(b"void func_") and line.endswith(old):
                 lines[i] = line[:-len(old)] + new
                 count += 1
-        if count:
+        patched = b"".join(lines)
+        if patched != text:
             with open(path, "wb") as f:
-                f.write(b"".join(lines))
+                f.write(patched)
+    return count
+
+
+def vector_simd(on):
+    """VMX operations as the calls in src/tj_ppu_simd.h; also off while the
+    other patches run."""
+    from vector_simd import convert
+    count = 0
+    for path in glob.glob(RECOMP_GLOB):
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        patched, n = convert(text, on)
+        count += n
+        if patched != text:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(patched)
     return count
 
 
 def main():
     mark_no_overlap(False)
+    vector_simd(False)
     try:
         return patch_all()
     finally:
+        print("post_lift: %d vector operations as SIMD" % vector_simd(True))
         print("post_lift: no-overlap registers in %d functions" % mark_no_overlap(True))
 
 

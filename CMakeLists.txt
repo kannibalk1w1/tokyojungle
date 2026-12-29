@@ -78,14 +78,30 @@ else()
     message(STATUS "generated PPU VM fast access: OFF")
 endif()
 
-# The guest's vectors are big-endian: with SSSE3 every lane swap is one shuffle
-# instead of about seven instructions. x86-64-v2 (2009 and later CPUs) has it.
-set(TJ_GENERATED_PPU_ARCH "x86-64-v2" CACHE STRING
+# The guest is big-endian: SSSE3 (x86-64-v2) makes a vector lane swap one shuffle,
+# and x86-64-v3 (2013 and later CPUs, the Steam Deck included) adds movbe and
+# three-operand vectors. The fused SPU images need v3 too. Contraction stays off,
+# so results do not depend on the setting.
+if(TJ_ENABLE_SPU_FUSE)
+    set(TJ_PPU_ARCH_DEFAULT "x86-64-v3")
+else()
+    set(TJ_PPU_ARCH_DEFAULT "x86-64-v2")
+endif()
+set(TJ_PPU_ARCH "${TJ_PPU_ARCH_DEFAULT}" CACHE STRING
     "-march for generated PPU code on x86-64 (empty = compiler default)")
-if(TJ_GENERATED_PPU_ARCH AND GENERATED_PPU_SOURCES AND NOT MSVC
+if(TJ_PPU_ARCH AND GENERATED_PPU_SOURCES AND NOT MSVC
         AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     set_property(SOURCE ${GENERATED_PPU_SOURCES} APPEND PROPERTY
-        COMPILE_OPTIONS "-march=${TJ_GENERATED_PPU_ARCH}")
+        COMPILE_OPTIONS "-march=${TJ_PPU_ARCH};-ffp-contract=off")
+endif()
+
+# vm_base is set once before any guest code runs. A second, constant name for the
+# same storage lets generated code keep it in a register across guest stores.
+if(TJ_ENABLE_GENERATED_VM_FAST_ACCESS AND GENERATED_PPU_SOURCES
+        AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(TJ_VM_BASE_CONST ON)
+    set_property(SOURCE ${GENERATED_PPU_SOURCES} APPEND PROPERTY
+        COMPILE_DEFINITIONS TJ_VM_BASE_CONST)
 endif()
 
 if(NOT GENERATED_SOURCES)
@@ -360,6 +376,12 @@ add_executable(tokyojungle
     ${PS3RECOMP_PPU_SOURCES}
     ${GENERATED_SOURCES}
 )
+if(NOT WIN32)
+    target_sources(tokyojungle PRIVATE src/tj_menu.cpp)   # in-game settings menu (SDL pad hook)
+endif()
+if(TJ_VM_BASE_CONST)
+    target_link_options(tokyojungle PRIVATE "LINKER:--defsym=tj_vm_base_const=vm_base")
+endif()
 
 # Window/taskbar/exe icon from your own game files: input/tokyojungle.ico (not in
 # the repo; e.g. converted from the title's ICON0.PNG). Skipped when absent.
@@ -552,6 +574,17 @@ if(PS3RECOMP_BUILD_TESTS)
     endif()
     if(BUILD_TESTING)
         add_test(NAME tj_spu_ls_access COMMAND tj_spu_ls_access_test)
+    endif()
+
+    add_executable(tj_ppu_simd_test tests/test_ppu_simd.cpp)
+    if(NOT MSVC)
+        target_compile_options(tj_ppu_simd_test PRIVATE -ffp-contract=off)
+    endif()
+    if(DEFINED TJ_SSSE3_FLAG)
+        target_compile_options(tj_ppu_simd_test PRIVATE ${TJ_SSSE3_FLAG})
+    endif()
+    if(BUILD_TESTING)
+        add_test(NAME tj_ppu_simd COMMAND tj_ppu_simd_test)
     endif()
 
     add_executable(tj_spu_helpers_scalar_test

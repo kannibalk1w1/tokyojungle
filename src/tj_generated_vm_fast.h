@@ -13,6 +13,7 @@
  */
 #pragma once
 #include <stdint.h>
+#include "tj_ppu_simd.h"
 #if defined(_MSC_VER) && !defined(__clang__)
 #include "ps3emu/endian.h"
 #define tj_bswap16 ps3_bswap16
@@ -41,18 +42,47 @@ void     vm_write64(uint64_t addr, uint64_t val);
 #ifdef __cplusplus
 }
 #endif
+#ifdef TJ_VM_BASE_CONST
+/* Same storage as vm_base (linker --defsym). It is set once before any guest
+ * code runs, so generated code may read it as a constant and keep it in a
+ * register across guest stores. */
+extern "C" uint8_t* const tj_vm_base_const;
+#define vm_base tj_vm_base_const
+#endif
 #if defined(__GNUC__) || defined(__clang__)
 #define TJ_VM_INLINE static inline __attribute__((always_inline))
 #else
 #define TJ_VM_INLINE static __forceinline
 #endif
+/* x86 and AArch64 load and store any alignment in one instruction, so the
+ * byte-by-byte paths below are only for other hosts and compilers. */
+#if (defined(__GNUC__) || defined(__clang__)) && \
+    (defined(__x86_64__) || defined(__aarch64__))
+#define TJ_VM_UNALIGNED_OK 1
+typedef uint16_t __attribute__((aligned(1))) tj_vm_u16;
+typedef uint32_t __attribute__((aligned(1))) tj_vm_u32;
+typedef uint64_t __attribute__((aligned(1))) tj_vm_u64;
+#else
+#define TJ_VM_UNALIGNED_OK 0
+typedef uint16_t tj_vm_u16;
+typedef uint32_t tj_vm_u32;
+typedef uint64_t tj_vm_u64;
+#endif
+
+/* The YDKJ_WWATCH store watch costs a load and two compares per guest store.
+ * Build with TJ_GENERATED_VM_WWATCH to have it in generated code. */
 TJ_VM_INLINE bool tj_generated_vm_store_is_watched(uint32_t ea, uint32_t width)
 {
+#if !defined(TJ_GENERATED_VM_WWATCH) && TJ_VM_UNALIGNED_OK
+    (void)ea; (void)width;
+    return false;
+#else
     /* The first comparison also excludes the disabled UINT64_MAX sentinel.
      * Use wide range arithmetic so a high guest address cannot wrap to zero. */
     const uint64_t watched_word = ppu_wwatch_word;
     return watched_word < (uint64_t)ea + width &&
            (uint64_t)ea < watched_word + 4u;
+#endif
 }
 
 static inline uint8_t tj_generated_vm_volatile_load8(const uint8_t* address)
@@ -71,7 +101,7 @@ static inline uint16_t tj_generated_vm_volatile_load16(const uint8_t* address)
     return (uint16_t)__iso_volatile_load16(
         reinterpret_cast<const volatile __int16*>(address));
 #else
-    return *(volatile const uint16_t*)address;
+    return *(volatile const tj_vm_u16*)address;
 #endif
 }
 
@@ -81,7 +111,7 @@ static inline uint32_t tj_generated_vm_volatile_load32(const uint8_t* address)
     return (uint32_t)__iso_volatile_load32(
         reinterpret_cast<const volatile __int32*>(address));
 #else
-    return *(volatile const uint32_t*)address;
+    return *(volatile const tj_vm_u32*)address;
 #endif
 }
 
@@ -91,7 +121,7 @@ static inline uint64_t tj_generated_vm_volatile_load64(const uint8_t* address)
     return (uint64_t)__iso_volatile_load64(
         reinterpret_cast<const volatile __int64*>(address));
 #else
-    return *(volatile const uint64_t*)address;
+    return *(volatile const tj_vm_u64*)address;
 #endif
 }
 
@@ -109,7 +139,7 @@ static inline void tj_generated_vm_volatile_store16(uint8_t* address, uint16_t v
 #if defined(_MSC_VER)
     __iso_volatile_store16(reinterpret_cast<volatile __int16*>(address), (__int16)value);
 #else
-    *(volatile uint16_t*)address = value;
+    *(volatile tj_vm_u16*)address = value;
 #endif
 }
 
@@ -118,7 +148,7 @@ static inline void tj_generated_vm_volatile_store32(uint8_t* address, uint32_t v
 #if defined(_MSC_VER)
     __iso_volatile_store32(reinterpret_cast<volatile __int32*>(address), (__int32)value);
 #else
-    *(volatile uint32_t*)address = value;
+    *(volatile tj_vm_u32*)address = value;
 #endif
 }
 
@@ -127,7 +157,7 @@ static inline void tj_generated_vm_volatile_store64(uint8_t* address, uint64_t v
 #if defined(_MSC_VER)
     __iso_volatile_store64(reinterpret_cast<volatile __int64*>(address), (__int64)value);
 #else
-    *(volatile uint64_t*)address = value;
+    *(volatile tj_vm_u64*)address = value;
 #endif
 }
 
@@ -140,7 +170,7 @@ TJ_VM_INLINE uint8_t tj_generated_vm_read8(uint64_t addr)
 TJ_VM_INLINE uint16_t tj_generated_vm_read16(uint64_t addr)
 {
     const uint32_t ea = (uint32_t)addr;
-    if ((ea & 1u) == 0)
+    if (TJ_VM_UNALIGNED_OK || (ea & 1u) == 0)
         return tj_bswap16(tj_generated_vm_volatile_load16(vm_base + ea));
     volatile const uint8_t* bytes = vm_base + ea;
     return ((uint16_t)bytes[0] << 8) | bytes[1];
@@ -152,7 +182,7 @@ TJ_VM_INLINE uint32_t tj_generated_vm_read32(uint64_t addr)
     /* cellGcmFinish relies on the runtime's paced ref publication on poll. */
     if (ea == 0x03002008u) [[unlikely]]
         return vm_read32(addr);
-    if ((ea & 3u) == 0)
+    if (TJ_VM_UNALIGNED_OK || (ea & 3u) == 0)
         return tj_bswap32(tj_generated_vm_volatile_load32(vm_base + ea));
     volatile const uint8_t* bytes = vm_base + ea;
     return ((uint32_t)bytes[0] << 24) |
@@ -164,7 +194,7 @@ TJ_VM_INLINE uint32_t tj_generated_vm_read32(uint64_t addr)
 TJ_VM_INLINE uint64_t tj_generated_vm_read64(uint64_t addr)
 {
     const uint32_t ea = (uint32_t)addr;
-    if ((ea & 7u) == 0)
+    if (TJ_VM_UNALIGNED_OK || (ea & 7u) == 0)
         return tj_bswap64(tj_generated_vm_volatile_load64(vm_base + ea));
     volatile const uint8_t* bytes = vm_base + ea;
     return ((uint64_t)bytes[0] << 56) |
@@ -194,7 +224,7 @@ TJ_VM_INLINE void tj_generated_vm_write16(uint64_t addr, uint16_t value)
         vm_write16(ea, value);
         return;
     }
-    if ((ea & 1u) == 0) {
+    if (TJ_VM_UNALIGNED_OK || (ea & 1u) == 0) {
         tj_generated_vm_volatile_store16(vm_base + ea, tj_bswap16(value));
         return;
     }
@@ -210,7 +240,7 @@ TJ_VM_INLINE void tj_generated_vm_write32(uint64_t addr, uint32_t value)
         vm_write32(ea, value);
         return;
     }
-    if ((ea & 3u) == 0) {
+    if (TJ_VM_UNALIGNED_OK || (ea & 3u) == 0) {
         tj_generated_vm_volatile_store32(vm_base + ea, tj_bswap32(value));
         return;
     }
@@ -228,7 +258,7 @@ TJ_VM_INLINE void tj_generated_vm_write64(uint64_t addr, uint64_t value)
         vm_write64(ea, value);
         return;
     }
-    if ((ea & 7u) == 0) {
+    if (TJ_VM_UNALIGNED_OK || (ea & 7u) == 0) {
         tj_generated_vm_volatile_store64(vm_base + ea, tj_bswap64(value));
         return;
     }

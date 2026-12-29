@@ -1038,9 +1038,13 @@ static void tj_rng_scene(ppu_context* ctx, uint32_t scene, uint32_t site)
  * completion probe, so diagnostic runs stay bounded and readable. */
 extern "C" void cellPadDebugPulse(uint16_t buttons, uint32_t hold_ms);
 
+void tj_menu_guest_frame(void);   /* tj_menu.cpp */
 void tj_survival_scene_state_trace(ppu_context* ctx, uint32_t scene_ea,
                                    uint32_t site)
 {
+#ifndef _WIN32
+    if (ctx && scene_ea && site == 0 && ctx->thread_id == 1) tj_menu_guest_frame();
+#endif
     if (ctx && scene_ea) tj_rng_scene(ctx, scene_ea, site);
     const bool trace_state = getenv("TJ_SCENE_STATE") != nullptr;
     const bool report_ready = getenv("TJ_SCENE_READY") != nullptr;

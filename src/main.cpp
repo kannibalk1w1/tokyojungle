@@ -2945,6 +2945,10 @@ int main(int argc, char* argv[])
     printf("Preservation in progress\n\n");
 
     tj_cores_start();
+#ifndef _WIN32
+    extern void tj_menu_init(void);
+    tj_menu_init();
+#endif
 
     // 1. Initialize virtual memory
     printf("[TJ] Initializing virtual memory...\n");
