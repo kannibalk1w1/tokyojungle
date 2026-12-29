@@ -69,13 +69,14 @@ const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 }
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
 #define PICK(label, help, type, ea, list) { label, help, type, ea, list, COUNT(list), {0}, 0, 0 }
 
-enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_COUNTER };
+enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_COUNTER };
 item graphics[] = {
     PICK("Profile", "Quality 3x/30, Balanced 2x/30, Performance 1x/60", HOST, 0, profiles),
     PICK("Render scale", "Higher is sharper and slower", HOST, 0, scales),
     PICK("Frame rate", "60 needs a scale the machine can hold", HOST, 0, rates),
     PICK("Smooth edges (FXAA)", "Best at 1x; higher scales do without", HOST, 0, off_on),
     PICK("Sharper upscaling (FSR)", "For a screen finer than the render scale", HOST, 0, off_on),
+    PICK("Fill the screen", "On a screen that is not 16:9: shows more of the city", HOST, 0, off_on),
     PICK("Show frame rate", "", HOST, 0, off_on),
 };
 item cheats[] = {
@@ -382,13 +383,14 @@ void change(int by)
     if (profile) {
         graphics[G_SCALE].sel = 2 - it.sel; graphics[G_RATE].sel = it.sel == 2; graphics[G_FXAA].sel = it.sel == 2;
     } else if (s_row == G_FSR) { rsx_vkb_request_fsr(it.sel); return; }
+    else if (s_row == G_WIDE) { rsx_vkb_request_wide(it.sel); return; }
     else if (s_row == G_COUNTER) return;
     profile_from_parts();
     send_graphics();
 }
 
 /* ---- saved settings ------------------------------------------------------ */
-int s_launch[3], s_saved[5];        /* scale, rate, FXAA as launched; the same, the counter and FSR as saved */
+int s_launch[3], s_saved[6];        /* scale, rate, FXAA as launched; the same, the counter, FSR and fill as saved */
 std::string settings_path()
 {
     if (const char* p = getenv("TJ_MENU_FILE")) return p;
@@ -399,21 +401,21 @@ std::string settings_path()
     const size_t cut = s.rfind('/');
     return (cut == std::string::npos ? std::string(".") : s.substr(0, cut)) + "/menu-settings.txt";
 }
-void current(int out[5])
+void current(int out[6])
 {
     out[0] = graphics[G_SCALE].sel; out[1] = graphics[G_RATE].sel;
     out[2] = graphics[G_FXAA].sel;  out[3] = graphics[G_COUNTER].sel;
-    out[4] = graphics[G_FSR].sel;
+    out[4] = graphics[G_FSR].sel;     out[5] = graphics[G_WIDE].sel;
 }
 void save_settings()
 {
-    int v[5]; current(v);
+    int v[6]; current(v);
     if (!memcmp(v, s_saved, sizeof v)) return;
     const std::string path = settings_path(), temp = path + ".tmp";
     FILE* f = path.empty() ? nullptr : fopen(temp.c_str(), "w");
     if (!f) return;
-    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\n",
-                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4]) > 0;
+    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\n",
+                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5]) > 0;
     if (fclose(f) || !ok || rename(temp.c_str(), path.c_str())) remove(temp.c_str());
     else memcpy(s_saved, v, sizeof v);
 }
@@ -422,14 +424,16 @@ void load_settings()
 {
     FILE* f = fopen(settings_path().c_str(), "r");
     if (!f) return;
-    int l[3], scale, rate, fxaa, counter, fsr = graphics[G_FSR].sel;    /* fsr: not in files from before 0.1.2 */
-    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d",
-                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr);
+    int l[3], scale, rate, fxaa, counter, fsr = graphics[G_FSR].sel, fill = graphics[G_WIDE].sel;    /* the last two: not in files from before 0.1.2 */
+    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d",
+                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill);
     fclose(f);
     if (n < 7 || scale < 1 || scale > 4) return;
     graphics[G_COUNTER].sel = counter != 0;
     graphics[G_FSR].sel = fsr != 0;
     setenv("PS3RECOMP_VK_FSR", fsr ? "1" : "0", 1);
+    graphics[G_WIDE].sel = fill != 0;
+    setenv("PS3RECOMP_VK_WIDE", fill ? "1" : "0", 1);
     if (memcmp(l, s_launch, sizeof l)) {
         fprintf(stderr, "[TJ-MENU] launch preset changed: saved graphics settings not used\n");
         return;
@@ -542,6 +546,9 @@ void tj_menu_guest_frame(uint32_t mode)
     poke_poll();
     achievements_frame();
     scores_frame(mode);
+    /* Screens that lay 3D out to fit flat pictures stay 16:9: the animal choice
+     * (mode 0) and the pause screens (map, Dress Up). */
+    rsx_vkb_hold_shape(mode == 0 || vm_read32(0xBB2164) == 3);
     for (page& p : pages)
         for (int i = 0; p.items && i < p.count; i++) {
             item& it = p.items[i];
@@ -585,6 +592,8 @@ void tj_menu_init(void)
     graphics[G_RATE].sel = !(hold && strcmp(hold, "0"));
     const char* fsr = getenv("PS3RECOMP_VK_FSR");
     graphics[G_FSR].sel = fsr && !strcmp(fsr, "1");
+    const char* wide = getenv("PS3RECOMP_VK_WIDE");
+    graphics[G_WIDE].sel = wide && !strcmp(wide, "1");
     s_launch[0] = graphics[G_SCALE].sel; s_launch[1] = graphics[G_RATE].sel; s_launch[2] = graphics[G_FXAA].sel;
     load_settings();
     current(s_saved);

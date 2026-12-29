@@ -315,6 +315,28 @@ PROMPT_TEXT_SITE = (
     ))
 PROMPT_TEXT_MARK = PROMPT_TEXT_SITE[3]
 
+# Screens that are not 16:9 (src/tj_camera.cpp). func_001F51D0 builds each
+# camera's projection: f1 is 1/tan(fov/2), the vertical scale, f0 that over the
+# picture's shape, the horizontal one, both stored right after; r29 = camera.
+CAMERA_SITE = (
+    "001F51D0", b"ctx->fpr[0] = ppu_fp_single(ppu_fdiv(ctx->fpr[1], ctx->fpr[29]));", False,
+    "tj-camera-shape", (
+        "        { extern void tj_camera_shape(uint32_t, double*, double*);",
+        "          tj_camera_shape((uint32_t)ctx->gpr[29], &ctx->fpr[0], &ctx->fpr[1]); }",
+    ))
+CAMERA_MARK = CAMERA_SITE[3]
+
+
+def patch_camera_file(path):
+    """Insert the camera hook; 1 when `path` holds it."""
+    with open(path, "rb") as src:
+        original = src.read()
+    data, hit = patch_hook_site(original, *CAMERA_SITE)
+    if data != original:
+        with open(path, "wb") as dst:
+            dst.write(data)
+    return hit
+
 
 def patch_prompt_text_file(path):
     """Insert the text-job rewrite hook (tj_prompt_rewrite_job) in func_00198590."""
@@ -790,7 +812,7 @@ def place_for_input(ident):
     Returns {hook key: reason} for diagnostic seams the input declares
     unplaced. Any other address outside a verified band raises."""
     global HEAP_PATCHES, VRFIZ_PATCHES, FADE_TRACE_SITES, GEOMETRY_PRODUCER_SITES
-    global PROMPT_TEXT_SITE
+    global PROMPT_TEXT_SITE, CAMERA_SITE
     identity.activate(ident)
     if ident.is_reference:
         return {}
@@ -812,6 +834,7 @@ def place_for_input(ident):
     FADE_TRACE_SITES = {ident.text(k): v for k, v in FADE_TRACE_SITES.items()}
     GEOMETRY_PRODUCER_SITES = {ident.hex(a): v for a, v in GEOMETRY_PRODUCER_SITES.items()}
     PROMPT_TEXT_SITE = (ident.hex(PROMPT_TEXT_SITE[0]),) + PROMPT_TEXT_SITE[1:]
+    CAMERA_SITE = (ident.hex(CAMERA_SITE[0]),) + CAMERA_SITE[1:]
     return unplaced
 
 
@@ -949,10 +972,12 @@ def patch_all():
             done.add(MLAA_SKIP_ADDR)
         if patch_prompt_text_file(path):
             done.add(PROMPT_TEXT_MARK)
+        if patch_camera_file(path):
+            done.add(CAMERA_MARK)
     want = set(CRT_SKIPS) | set(HEAP_PATCHES) | set(VRFIZ_PATCHES) | set(GEOMETRY_PRODUCER_SITES) | {TASK_WAKE_ADDR, TASK_SIGNAL_ADDR, COMPLETION_WAIT_ADDR, SCENE_STATE_ADDR,
         FADE_STATE_ADDR, NO_MEDIA_COMPLETE_ADDR, TITLE_STATE_ADDR,
         TITLE_GATE_SCENE_KEY, TITLE_GATE_INPUT_KEY, MAIN_MENU_GATE_KEY, MLAA_SKIP_ADDR,
-        PROMPT_TEXT_MARK}
+        PROMPT_TEXT_MARK, CAMERA_MARK}
     want -= set(unplaced)
     print("post_lift: %d/%d patches; vector-minmax-be %d patches" %
           (len(done), len(want), vector_minmax_changed))
