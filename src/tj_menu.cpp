@@ -107,6 +107,7 @@ const uint32_t PLAYER = 0x3D0920;     /* pointer to player one's animal */
 
 bool s_open, s_drain;
 int s_page, s_row;
+std::atomic<bool> s_cheated;           /* a cheat or developer option was on since the game started */
 
 uint64_t now_ms()
 {
@@ -199,6 +200,9 @@ void draw_menu()
         const tj_trophy& t = tj_trophies()[s_row];
         c.text(20, f, t.hidden && !sceNpTrophyHostUnlockTime(t.id) ? "" : t.detail.c_str(), INK);
     }
+    if (s_page == 1 || s_page == 2)
+        c.text(20, 60 + (rows - 1) * row + 4, s_cheated ? "New scores do not count until you restart the game"
+                                                  : "Scores do not count once one of these was used", s_cheated ? HOT : DIM);
     static const char* prompts = getenv("TJ_PROMPTS");
     c.text(20, f + 36, prompts && !strcmp(prompts, "deck") ? "L1/R1 page   Left/Right change   B close"
                                                             : "L1/R1 page   Left/Right change   Circle close", DIM);
@@ -247,29 +251,6 @@ void achievements_start()
     if (on) fprintf(stderr, "[TJ-TROPHY] connected to RecompLauncher\n");
     if (getenv("TJ_RNG_SEED") || getenv("TJ_POKE_CMD")) achievements_casual("debug");
 }
-/* The game's own table of best Survival scores, in its save data: 0xE8 bytes a board, the score
- * at +0x60, in use at +0x70. Boards 0-9 are best of the day, week, month and overall; 10 is the
- * best single player run, 11 the best with a partner, 12 + n the best with animal n (0-51). The game sent
- * them to the PSN rankings, long gone. Our boards: 1 single player, 2 with a partner, 3 + n animal n.
- * A score counts when a run sets it, not when a save brings it along. */
-void leaderboards_frame()
-{
-    enum { TABLE = 0xBB21B8 + 0x2C00, SIZE = 0xE8, FIRST = 10, BOARDS = 2 + 52 };
-    static uint32_t best[BOARDS];
-    static unsigned loads, settle = 600;                    /* frames: 10 s after a save is read */
-    const unsigned n = cellSaveDataHostReadCount();
-    if (n != loads) { loads = n; settle = 600; }
-    for (int i = 0; i < BOARDS; i++) {
-        const uint32_t ea = TABLE + (FIRST + i) * SIZE;
-        const uint32_t score = vm_read8(ea + 0x70) ? vm_read32(ea + 0x60) : 0;
-        if (score > best[i] && !settle && score <= 0x7FFFFFFFu) {
-            rl_ach_lboard((uint32_t)(1 + i), (int32_t)score);
-            fprintf(stderr, "[TJ-SCORE] new best on board %d: %u\n", 1 + i, score);
-        }
-        best[i] = score;
-    }
-    if (settle) settle--;
-}
 void achievements_frame()
 {
     static bool earlier; static unsigned loads;
@@ -280,7 +261,6 @@ void achievements_frame()
     }
     const unsigned n = cellSaveDataHostReadCount();
     if (n != loads) { loads = n; rl_ach_save_loaded(); }
-    leaderboards_frame();
     rl_ach_frame();
 }
 #else
@@ -288,7 +268,86 @@ void on_unlock(int id) { if (id >= 0 && id < 128) s_new_trophies[id / 32] |= 1u 
 void achievements_casual(const char*) {}
 void achievements_start() {}
 void achievements_frame() {}
+void rl_ach_lboard(uint32_t, int32_t) {}
 #endif
+
+/* The game's best Survival scores, 64 boards: 0-9 are best of the day, week, month and overall; 10 is
+ * the best single player run, 11 the best with a partner, 12 + n the best with animal n (0-51).
+ * func_001A36F0 records a run in two places: a table (0xE8 bytes a board: score +0x60, date +0x68,
+ * not sent yet +0x70) that the game sent to the PSN rankings, long gone, and the block that is saved.
+ * The table decides what is a best score, but the game fills it from the save only when signed in to
+ * PSN (func_001A3B48): offline, the first run after a start replaced better records. We fill it too.
+ * Only a score equal to the points of the run just played is new. A new one goes to RecompLauncher as board 1 single player, 2 with a partner, 3 + n
+ * animal n. Once a cheat was used it goes nowhere, and the game's records are put back.
+ * A run can be saved and continued after a restart: a file next to the settings remembers that
+ * cheats were used, and then a continued run does not count either. The run's time tells them
+ * apart: a continued run survived longer than it was played since Survival started. */
+std::string settings_path();
+std::string cheats_mark() { const std::string p = settings_path(); return p.empty() ? p : p + ".cheated"; }
+bool have_mark()
+{
+    FILE* f = fopen(cheats_mark().c_str(), "r");
+    return f && !fclose(f);
+}
+uint64_t s_run_start;                 /* when this run started or was continued */
+void scores_frame(uint32_t mode)
+{
+    enum { TABLE = 0xBB21B8 + 0x2C00, SIZE = 0xE8, BOARDS = 64, SINGLE = 10, RUN = 0xA92FF0,
+           SAVED = 0xBCC1E0, WORDS = SIZE / 4, SAVED_WORDS = 0x64 / 4 };
+    struct record { uint32_t table[WORDS], saved[SAVED_WORDS], date[2]; uint8_t used; };
+    static record before[BOARDS];
+    static bool mark = have_mark(), menus = true;
+    if (s_cheated && !mark) {
+        mark = true;
+        if (FILE* f = fopen(cheats_mark().c_str(), "w")) fclose(f);
+    }
+    if (mode == 0) menus = true;                            /* title, animal choice, RESULT */
+    else if (mode == 2 && menus) { menus = false; s_run_start = now_ms(); }
+    const uint32_t bits = vm_read32(RUN + 0x187C);
+    float survived; memcpy(&survived, &bits, 4);
+    const bool refuse = s_cheated || (mark && survived > (float)(now_ms() - s_run_start) / 1000.0f + 5.0f);
+    bool refused = false;
+    const uint32_t points = vm_read32(RUN + 0x1878);
+    for (uint32_t i = 0; i < BOARDS; i++) {
+        const uint32_t table = TABLE + i * SIZE, saved = SAVED + 0x1AC + i * 0x64,
+                       date = SAVED + 0x1AB0 + i * 8, used = SAVED + 0x1CB0 + i;
+        record now;
+        for (uint32_t k = 0; k < WORDS; k++) now.table[k] = vm_read32(table + k * 4);
+        for (uint32_t k = 0; k < SAVED_WORDS; k++) now.saved[k] = vm_read32(saved + k * 4);
+        for (uint32_t k = 0; k < 2; k++) now.date[k] = vm_read32(date + k * 4);
+        now.used = vm_read8(used);
+        if (now.saved[0x60 / 4] && !now.table[0x60 / 4] && !(now.table[0x70 / 4] >> 24)) {
+            memcpy(now.table, now.saved, sizeof now.saved);
+            memcpy(now.table + 0x68 / 4, now.date, sizeof now.date);
+            now.table[0x70 / 4] |= (uint32_t)now.used << 24;
+            for (uint32_t k = 0; k < WORDS; k++) vm_write32(table + k * 4, now.table[k]);
+            before[i] = now;
+            continue;
+        }
+        record& old = before[i];
+        const uint32_t score = now.table[0x60 / 4];
+        const bool fresh = points && score == points && now.table[0x70 / 4] >> 24 &&
+                           memcmp(now.table + 0x60 / 4, old.table + 0x60 / 4, 0x14);
+        if (fresh && refuse) {
+            refused = true;
+            for (uint32_t k = 0; k < WORDS; k++) vm_write32(table + k * 4, old.table[k]);
+            for (uint32_t k = 0; k < SAVED_WORDS; k++) vm_write32(saved + k * 4, old.saved[k]);
+            for (uint32_t k = 0; k < 2; k++) vm_write32(date + k * 4, old.date[k]);
+            vm_write8(used, old.used);
+            fprintf(stderr, "[TJ-SCORE] cheats were used: %u not kept on the game's board %u\n", score, i);
+            continue;
+        }
+        if (fresh && i >= SINGLE && score <= 0x7FFFFFFFu) {
+            rl_ach_lboard(1 + i - SINGLE, (int32_t)score);
+            fprintf(stderr, "[TJ-SCORE] new best on board %u: %u\n", 1 + i - SINGLE, score);
+        }
+        old = now;
+    }
+    if (refused && !s_cheated) {            /* the saved run is over */
+        mark = false;
+        remove(cheats_mark().c_str());
+    }
+}
 const tj_trophy* next_trophy()
 {
     for (const tj_trophy& t : tj_trophies())
@@ -314,7 +373,7 @@ void change(int by)
     const bool profile = s_page == 0 && s_row == G_PROFILE;
     const int n = profile ? 3 : it.count;       /* Custom is only ever shown */
     it.sel = it.sel >= n ? (by > 0 ? 0 : n - 1) : (it.sel + by + n) % n;
-    if (it.type != HOST && it.sel) achievements_casual("cheats");
+    if (it.type != HOST && it.sel) { s_cheated = true; achievements_casual("cheats"); }
     if (s_page || it.type != HOST) return;
     if (profile) {
         graphics[G_SCALE].sel = 2 - it.sel; graphics[G_RATE].sel = it.sel == 2; graphics[G_FXAA].sel = it.sel == 2;
@@ -420,7 +479,7 @@ void guest_put(const item& it, uint32_t v) { if (it.type == U8) vm_write8(it.ea,
 } // namespace
 
 /* TJ_POKE_CMD=<file>: read and write guest variables from a test script. Each
- * line is "<addr> <u8|u32|f32> [value]" or "trophy <id>"; values read are logged. The file is
+ * line is "<addr> <u8|u32|f32> [value]" "trophy <id>" or "resume"; values read are logged. The file is
  * removed once done. Off unless the variable is set. */
 static void poke_poll(void)
 {
@@ -434,6 +493,7 @@ static void poke_poll(void)
     while (fgets(line, sizeof line, f)) {
         unsigned ea;
         int trophy;
+        if (!strncmp(line, "resume", 6)) { s_run_start = now_ms(); continue; }      /* as if continued just now */
         if (sscanf(line, "trophy %d", &trophy) == 1) {      /* a real unlock: set TJ_TROPHY_DIR in tests */
             fprintf(stderr, "[TJ-POKE] trophy %d = 0x%X\n", trophy, (unsigned)sceNpTrophyUnlockTrophy(0, 0, trophy, nullptr));
             continue;
@@ -457,10 +517,11 @@ static void poke_poll(void)
 }
 
 /* Guest main thread, once a frame. */
-void tj_menu_guest_frame(void)
+void tj_menu_guest_frame(uint32_t mode)
 {
     poke_poll();
     achievements_frame();
+    scores_frame(mode);
     for (page& p : pages)
         for (int i = 0; p.items && i < p.count; i++) {
             item& it = p.items[i];
