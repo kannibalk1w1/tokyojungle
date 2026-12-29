@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tj_platform.h"
+#include "tj_cores.h"
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <unistd.h>
@@ -1923,6 +1924,7 @@ extern "C" int tj_stop_gcm_interrupt_thread(void);
 
 static DWORD WINAPI tj_present_thread(LPVOID kick_event_parameter)
 {
+    tj_cores_renderer_thread();
     HANDLE fifo_kick_event = (HANDLE)kick_event_parameter;
     const int fifo_kick_wait_requested = g_tj_fifo_kick_wait_requested;
     int fifo_kick_wait_active = fifo_kick_event != NULL;

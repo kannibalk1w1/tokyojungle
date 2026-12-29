@@ -118,6 +118,7 @@ int g_hle_dispatch_count = 0;
 
 // HLE import handlers (cellGcm, malloc, thread, etc.)
 #include "hle_imports.h"
+#include "tj_cores.h"
 
 // The lifter's function_table[] (generated/ppu_recomp.h) is the single source
 // of truth for guest addr -> host body. It is emitted in ascending address
@@ -2942,6 +2943,8 @@ int main(int argc, char* argv[])
     printf("=== Tokyo Jungle Recompiled ===\n");
     printf("Built with ps3recomp v0.3.0\n");
     printf("Preservation in progress\n\n");
+
+    tj_cores_start();
 
     // 1. Initialize virtual memory
     printf("[TJ] Initializing virtual memory...\n");

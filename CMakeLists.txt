@@ -349,6 +349,7 @@ add_executable(tokyojungle
     src/stubs.cpp
     src/dispatch_glue.cpp
     src/tj_crt_overrides.cpp
+    src/tj_cores.cpp              # TJ_DEDICATED_CORES
     src/tj_prompt_text.cpp        # PC key names in game text (post_lift hook)
     src/tj_pamf_media.cpp
     src/tj_present.cpp
