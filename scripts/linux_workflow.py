@@ -171,6 +171,10 @@ def clean_launch_environment(paths, prepared, saves, profile, disable_mlaa=False
         # Hand batches to the GPU early and do not wait for it at texture-read
         # releases.
         env.update(PS3RECOMP_VK_KICK='1',PS3RECOMP_VKB_LAZY_TEXTURE_RELEASE='1')
+    # Clear only what the last SPU job used of its 256 KB local store; keep the
+    # job threads, and poll briefly for the next job or its end before sleeping
+    # (the game waits for ~50 short jobs a frame).
+    env.update(TJ_SPU_CTX_REUSE='1',TJ_JC_POOL='1',TJ_JC_POOL_SPIN_US='500',TJ_EF_SPIN_US='1000')
     if fullscreen:
         env['PS3RECOMP_FULLSCREEN'] = '1'
     if fps not in (30,60):
