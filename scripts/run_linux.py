@@ -69,7 +69,7 @@ def main(argv=None):
             plan['environment']['PS3RECOMP_VK_POST_AA'] = 'fxaa'
         for key in ('PS3RECOMP_VK_RENDER_SCALE','VK_DRAW_BATCH','PS3RECOMP_VK_KICK',
                     'PS3RECOMP_VKB_LAZY_TEXTURE_RELEASE','TJ_SPU_CTX_REUSE','TJ_JC_POOL',
-                    'TJ_JC_POOL_SPIN_US','TJ_EF_SPIN_US','PS3RECOMP_FULLSCREEN','TJ_FLIP_PROMOTE','TJ_FLIP30_LIMIT','TJ_FLIP_HOLD30'):
+                    'TJ_JC_POOL_SPIN_US','TJ_EF_SPIN_US','PS3RECOMP_FULLSCREEN','TJ_FLIP_PROMOTE','TJ_FLIP30_LIMIT','TJ_FLIP_HOLD30','PS3_MODS_ROOT'):
             if key in env:
                 plan['environment'][key] = env[key]
         if args.dry_run:

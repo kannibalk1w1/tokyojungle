@@ -9,13 +9,18 @@
  * still contains its debug menu, and these are the variables that menu edits.
  * Not offered: "DisAbleMotionBlur" (0xC0408C, on in retail). Clearing it starts
  * an SPU program that is not in the lifted set, and the game waits forever.
- * Nothing here is saved; every start begins with the launch preset. */
+ *
+ * The Graphics page is saved next to the save data (menu-settings.txt), with
+ * the launch preset it was changed under: it applies again as long as the game
+ * is started with that preset, so changed launch options still take effect.
+ * Cheats and developer switches are off at every start. */
 #include "recomp_bridge.h"
 #include "tj_menu_font.h"
 #include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <time.h>
 #include <vector>
 
@@ -195,6 +200,59 @@ void change(int by)
     send_graphics();
 }
 
+/* ---- saved settings ------------------------------------------------------ */
+int s_launch[3], s_saved[4];        /* scale, rate, FXAA as launched; the same and the counter as saved */
+std::string settings_path()
+{
+    if (const char* p = getenv("TJ_MENU_FILE")) return p;
+    const char* saves = getenv("PS3_SAVEDATA_ROOT");
+    if (!saves || !*saves) return "";
+    std::string s(saves);
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    const size_t cut = s.rfind('/');
+    return (cut == std::string::npos ? std::string(".") : s.substr(0, cut)) + "/menu-settings.txt";
+}
+void current(int out[4])
+{
+    out[0] = graphics[G_SCALE].sel; out[1] = graphics[G_RATE].sel;
+    out[2] = graphics[G_FXAA].sel;  out[3] = graphics[G_COUNTER].sel;
+}
+void save_settings()
+{
+    int v[4]; current(v);
+    if (!memcmp(v, s_saved, sizeof v)) return;
+    const std::string path = settings_path(), temp = path + ".tmp";
+    FILE* f = path.empty() ? nullptr : fopen(temp.c_str(), "w");
+    if (!f) return;
+    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\n",
+                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3]) > 0;
+    if (fclose(f) || !ok || rename(temp.c_str(), path.c_str())) remove(temp.c_str());
+    else memcpy(s_saved, v, sizeof v);
+}
+/* Before the renderer starts: it and the frame pacing read these variables. */
+void load_settings()
+{
+    FILE* f = fopen(settings_path().c_str(), "r");
+    if (!f) return;
+    int l[3], scale, rate, fxaa, counter;
+    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d",
+                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter);
+    fclose(f);
+    if (n != 7 || scale < 1 || scale > 4) return;
+    graphics[G_COUNTER].sel = counter != 0;
+    if (memcmp(l, s_launch, sizeof l)) {
+        fprintf(stderr, "[TJ-MENU] launch preset changed: saved graphics settings not used\n");
+        return;
+    }
+    graphics[G_SCALE].sel = scale - 1; graphics[G_RATE].sel = rate != 0; graphics[G_FXAA].sel = fxaa != 0;
+    char v[8]; snprintf(v, sizeof v, "%d", scale);
+    setenv("PS3RECOMP_VK_RENDER_SCALE", v, 1);
+    if (fxaa) setenv("PS3RECOMP_VK_POST_AA", "fxaa", 1); else unsetenv("PS3RECOMP_VK_POST_AA");
+    if (rate) { unsetenv("TJ_FLIP_HOLD30"); setenv("TJ_FLIP_PROMOTE", "1", 1); setenv("TJ_FLIP30_LIMIT", "9", 1); }
+    else { unsetenv("TJ_FLIP_PROMOTE"); setenv("TJ_FLIP_HOLD30", "1", 1); }
+    fprintf(stderr, "[TJ-MENU] saved settings: %dx, %d fps, FXAA %s\n", scale, rate ? 60 : 30, fxaa ? "on" : "off");
+}
+
 int on_poll(unsigned b, int key)
 {
     static unsigned prev; static int prev_key; static uint64_t repeat, counted; static bool counter;
@@ -204,7 +262,7 @@ int on_poll(unsigned b, int key)
     const uint64_t t = now_ms();
     if (toggle || (s_open && (hit & CIRCLE))) {
         s_open = !s_open; s_drain = true;
-        if (s_open) draw_menu(); else { rsx_vkb_overlay(nullptr, 0, 0, 0, 0); counter = false; }
+        if (s_open) draw_menu(); else { rsx_vkb_overlay(nullptr, 0, 0, 0, 0); counter = false; save_settings(); }
     } else if (s_open) {
         unsigned act = hit;
         const unsigned dirs = b & (UP | DOWN | LEFT | RIGHT);
@@ -307,6 +365,9 @@ void tj_menu_init(void)
     graphics[G_SCALE].sel = scale >= 1 && scale <= 4 ? scale - 1 : 0;
     graphics[G_FXAA].sel = aa && !strcmp(aa, "fxaa");
     graphics[G_RATE].sel = !(hold && strcmp(hold, "0"));
+    s_launch[0] = graphics[G_SCALE].sel; s_launch[1] = graphics[G_RATE].sel; s_launch[2] = graphics[G_FXAA].sel;
+    load_settings();
+    current(s_saved);
     profile_from_parts();
     cellPadSetHostMenu(on_poll);
     fprintf(stderr, "[TJ-MENU] ready: L3+R3 or F1\n");

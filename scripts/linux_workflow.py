@@ -142,7 +142,7 @@ def clean_launch_environment(paths, prepared, saves, profile, disable_mlaa=False
             'SDL_GAMECONTROLLERCONFIG','SDL_GAMECONTROLLERCONFIG_FILE','SDL_JOYSTICK_HIDAPI',
             'SDL_VIDEODRIVER','SDL_AUDIODRIVER','SDL_IM_MODULE','XMODIFIERS',
             'SteamAppId','SteamGameId','STEAM_COMPAT_CLIENT_INSTALL_PATH','STEAM_RUNTIME',
-            'STEAM_GAMEPADUI','STEAM_INPUT','SDL_JOYSTICK_DEVICE'}
+            'STEAM_GAMEPADUI','STEAM_INPUT','SDL_JOYSTICK_DEVICE','PS3_MODS_ROOT'}
     env = {key:value for key,value in os.environ.items() if key in keep or key.startswith('LC_')}
     env.update(XDG_CONFIG_HOME=str(paths['config']),XDG_DATA_HOME=str(paths['data']),
                XDG_CACHE_HOME=str(paths['cache']),PS3_VFS_ROOT=str(prepared/'assets'),
