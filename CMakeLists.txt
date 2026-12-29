@@ -378,6 +378,16 @@ add_executable(tokyojungle
 )
 if(NOT WIN32)
     target_sources(tokyojungle PRIVATE src/tj_menu.cpp src/tj_trophies.cpp)   # in-game settings menu (SDL pad hook)
+    # Trophies in RecompLauncher (Recomp Achievements); does nothing when started without it.
+    set(TJ_RECOMP_ACHIEVEMENTS_DIR "${CMAKE_SOURCE_DIR}/../research/RecompAchievements/sdk" CACHE PATH
+        "sdk folder of github.com/elripalda/RecompAchievements")
+    if(EXISTS "${TJ_RECOMP_ACHIEVEMENTS_DIR}/CMakeLists.txt")
+        add_subdirectory("${TJ_RECOMP_ACHIEVEMENTS_DIR}" rl_achievements EXCLUDE_FROM_ALL)
+        target_link_libraries(tokyojungle PRIVATE rl_achievements)
+        target_compile_definitions(tokyojungle PRIVATE TJ_RECOMP_ACHIEVEMENTS)
+    else()
+        message(STATUS "RecompAchievements not found: trophies stay inside the game")
+    endif()
 endif()
 if(TJ_VM_BASE_CONST)
     target_link_options(tokyojungle PRIVATE "LINKER:--defsym=tj_vm_base_const=vm_base")

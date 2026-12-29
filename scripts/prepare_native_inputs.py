@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare a private, authenticated EU input tree from the user's PKG and RAP.
+"""Prepare a private, authenticated input tree (European or North American v1.00) from the user's PKG and RAP.
 
 No credentials or plaintext assets are printed. Existing assets are compared
 byte-for-byte with freshly decrypted package entries before symlink reuse.
@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 from Crypto.Cipher import AES
+from linux_workflow import RELEASES
 from rap_license import reference_header, material_array, rap_to_klicensee
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,8 +30,6 @@ PINS = {
     "research/resistance-recomp/tools/decrypt_self.py": "5bb6cf1b11617eadce7cd159a54044af19b602034d21d12ac0406e6ed1f8a5f6",
 }
 CPP_SHA = "a2947ff6b681258c198552ec6344e16685e2df649018206daa3f41a0a1aadbd7"
-EU_ELF_SHA = "afd07ed514f7812029e7a12c3c9d843f9f5ddfb008558d7c02bdc3741c4a83f0"
-EXPECTED_ID = "NPEA00275"
 CHUNK = 4 << 20
 
 def digest(path):
@@ -51,7 +50,7 @@ def pinned_tools():
         if digest(ROOT / relative) != expected:
             raise ValueError("Preparation reference tool changed: " + relative)
 
-def decrypt_eboot(data, rap, key_vault_h=None, key_vault_cpp=None):
+def decrypt_eboot(data, rap, elf_sha, key_vault_h=None, key_vault_cpp=None):
     cpp = Path(key_vault_cpp or ROOT / "experiments/key_vault.cpp")
     if digest(cpp) != CPP_SHA:
         raise ValueError("SELF key-vault reference identity mismatch")
@@ -73,8 +72,8 @@ def decrypt_eboot(data, rap, key_vault_h=None, key_vault_cpp=None):
                 raise ValueError("Invalid reconstructed ELF")
     except Exception as error:
         raise ValueError("SELF decryption/structure validation failed with supplied inputs") from error
-    if hashlib.sha256(elf).hexdigest() != EU_ELF_SHA:
-        raise ValueError("Decrypted ELF does not match the verified EU build")
+    if hashlib.sha256(elf).hexdigest() != elf_sha:
+        raise ValueError("Decrypted ELF does not match the verified v1.00 build")
     return elf
 
 class Package:
@@ -168,12 +167,13 @@ def prepare(args):
         raise ValueError("Additional EDAT files require reviewed preparation; refusing unhandled licences")
     sfo = package.blob("PARAM.SFO")
     values = sfo_values(sfo)
-    if values.get("TITLE_ID") != EXPECTED_ID.encode() or EXPECTED_ID not in package.content_id:
-        raise ValueError("Package/SFO identity is not the verified EU title")
+    title = values.get("TITLE_ID", b"").decode("ascii", "replace")
+    if title not in RELEASES or title not in package.content_id:
+        raise ValueError("This is not the European (NPEA00275) or North American (NPUA80523) Tokyo Jungle")
     edat_name = "USRDIR/data/tj.edat"
     edat = package.blob(edat_name)
     if edat[:4] != b"NPD\0" or struct.unpack_from(">I", edat, 8)[0] != 2:
-        raise ValueError("Expected the EU local-licence EDAT")
+        raise ValueError("Expected a local-licence EDAT")
     if edat[0x10:0x40].split(b"\0",1)[0].decode("ascii") != package.content_id:
         raise ValueError("EDAT content identity differs from package")
     input_stats = {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in (package_path, rap_path)}
@@ -196,7 +196,7 @@ def prepare(args):
             raise ValueError("EDAT authentication failed: wrong/mismatched RAP or corrupt package")
         if plain.stat().st_size != struct.unpack_from(">Q", edat, 0x88)[0]:
             raise ValueError("Authenticated EDAT size mismatch")
-        elf = decrypt_eboot(package.blob("USRDIR/EBOOT.BIN"), rap, args.key_vault_h, args.key_vault_cpp)
+        elf = decrypt_eboot(package.blob("USRDIR/EBOOT.BIN"), rap, RELEASES[title]["elf_sha"], args.key_vault_h, args.key_vault_cpp)
         (stage/"input/EBOOT.ELF").write_bytes(elf)
         (stage/"input/PARAM.SFO").write_bytes(sfo)
         assets = stage/"assets"
@@ -239,7 +239,7 @@ def prepare(args):
         script_hashes = {str(path.relative_to(ROOT)):digest(path) for path in
             (Path(__file__).resolve(), Path(__file__).with_name("rap_license.py"),
              Path(__file__).with_name("decrypt_self.py"))}
-        manifest = dict(title_id=EXPECTED_ID, content_id=package.content_id,
+        manifest = dict(title_id=title, content_id=package.content_id,
             **before_hashes, tools=PINS, key_vault_h_sha256=hashlib.sha256(reference_header(args.key_vault_h).encode()).hexdigest(),
             preparation_scripts=script_hashes, source_revisions={
                 "pkg_edat": "e85647a33ce5f9391788f0e3f52ab395a7fe6a89",
@@ -255,7 +255,7 @@ def prepare(args):
             reference_material_is_external=True, output_is_private=True)
         (stage/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n")
         os.replace(stage, output)
-    print("Prepared verified EU ELF/SFO and authenticated private asset overlay:", output)
+    print("Prepared verified ELF/SFO and authenticated private asset overlay:", output)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)

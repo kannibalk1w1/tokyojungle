@@ -17,6 +17,9 @@
 #include "recomp_bridge.h"
 #include "tj_menu_font.h"
 #include "tj_trophies.h"
+#ifdef TJ_RECOMP_ACHIEVEMENTS
+#include <rl_achievements.h>
+#endif
 #include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +30,10 @@
 
 extern "C" void cellPadSetHostMenu(int (*menu)(unsigned buttons, int key));
 extern "C" void cellGcmSetHostFrameRate(int fps);
+extern "C" unsigned cellSaveDataHostReadCount(void);
+#ifndef TJ_VERSION
+#define TJ_VERSION "0.0.0"
+#endif
 #ifdef TJ_ENABLE_VULKAN_BRIDGE
 #include "rsx_vk_bridge.h"
 #else
@@ -220,7 +227,44 @@ void draw_popup(const tj_trophy& t)
     c.show(1280 - c.w - 24, 24);
 }
 std::atomic<uint32_t> s_new_trophies[4];        /* set by the guest, shown by the pad thread */
+#ifdef TJ_RECOMP_ACHIEVEMENTS
+/* RecompLauncher keeps its own record of the trophies and shows its own pop-up. */
+void on_unlock(int id)
+{
+    if (id < 0 || id >= 128) return;
+    rl_ach_native((uint32_t)id);
+    if (!rl_ach_quiet_toasts()) s_new_trophies[id / 32] |= 1u << (id % 32);
+}
+void achievements_casual(const char* why)
+{
+    static std::atomic<bool> told;
+    if (!told.exchange(true)) rl_ach_casual(why);
+}
+void achievements_start()
+{
+    rl_ach_set_info("tokyojungle-linux", TJ_VERSION);
+    const bool on = rl_ach_init("ps3", nullptr, nullptr) != 0;
+    if (on) fprintf(stderr, "[TJ-TROPHY] connected to RecompLauncher\n");
+    if (getenv("TJ_RNG_SEED") || getenv("TJ_POKE_CMD")) achievements_casual("debug");
+}
+void achievements_frame()
+{
+    static bool earlier; static unsigned loads;
+    if (!earlier && sceNpTrophyHostReady()) {
+        earlier = true;
+        for (const tj_trophy& t : tj_trophies())
+            if (sceNpTrophyHostUnlockTime(t.id)) rl_ach_native_earlier((uint32_t)t.id);
+    }
+    const unsigned n = cellSaveDataHostReadCount();
+    if (n != loads) { loads = n; rl_ach_save_loaded(); }
+    rl_ach_frame();
+}
+#else
 void on_unlock(int id) { if (id >= 0 && id < 128) s_new_trophies[id / 32] |= 1u << (id % 32); }
+void achievements_casual(const char*) {}
+void achievements_start() {}
+void achievements_frame() {}
+#endif
 const tj_trophy* next_trophy()
 {
     for (const tj_trophy& t : tj_trophies())
@@ -246,6 +290,7 @@ void change(int by)
     const bool profile = s_page == 0 && s_row == G_PROFILE;
     const int n = profile ? 3 : it.count;       /* Custom is only ever shown */
     it.sel = it.sel >= n ? (by > 0 ? 0 : n - 1) : (it.sel + by + n) % n;
+    if (it.type != HOST && it.sel) achievements_casual("cheats");
     if (s_page || it.type != HOST) return;
     if (profile) {
         graphics[G_SCALE].sel = 2 - it.sel; graphics[G_RATE].sel = it.sel == 2; graphics[G_FXAA].sel = it.sel == 2;
@@ -391,6 +436,7 @@ static void poke_poll(void)
 void tj_menu_guest_frame(void)
 {
     poke_poll();
+    achievements_frame();
     for (page& p : pages)
         for (int i = 0; p.items && i < p.count; i++) {
             item& it = p.items[i];
@@ -434,6 +480,7 @@ void tj_menu_init(void)
     current(s_saved);
     profile_from_parts();
     pages[TROPHIES].count = (int)tj_trophies().size();
+    achievements_start();
     sceNpTrophySetHostUnlockHook(on_unlock);
     cellPadSetHostMenu(on_poll);
     fprintf(stderr, "[TJ-MENU] ready: L3+R3 or F1\n");

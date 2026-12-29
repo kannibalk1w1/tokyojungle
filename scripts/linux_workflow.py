@@ -7,8 +7,16 @@ import struct
 
 ROOT = Path(__file__).resolve().parents[2]
 TITLE = ROOT / 'tokyojungle'
-EU_ELF_SHA = 'afd07ed514f7812029e7a12c3c9d843f9f5ddfb008558d7c02bdc3741c4a83f0'
-EDAT_SHA = '0a44dc2b9a4cfbf369499a89fed28bcf2ac7a0544f3bf07e19acdeb55d3c4d85'
+# The two v1.00 releases. files and bytes are the EU package's catalogue; the US one has not been
+# seen by this script yet, so there only the ELF, the title and each file's own hash are checked.
+RELEASES = {
+    'NPEA00275': dict(name='European',elf_sha='afd07ed514f7812029e7a12c3c9d843f9f5ddfb008558d7c02bdc3741c4a83f0',
+                      edat_sha='0a44dc2b9a4cfbf369499a89fed28bcf2ac7a0544f3bf07e19acdeb55d3c4d85',
+                      files=1689,bytes=4598556544),
+    'NPUA80523': dict(name='North American',elf_sha='6d253f6429485b43b816fd6884611377626ee95db5dd9200ea58395c93a0812d',
+                      edat_sha=None,files=None,bytes=None),
+}
+ELF_SHAS = {release['elf_sha'] for release in RELEASES.values()}
 RECEIPT = 'native-build.json'
 
 def digest(path):
@@ -54,28 +62,31 @@ def validate_prepared(path):
         raise ValueError('Specify --prepared with an authenticated preparation output')
     root = Path(path).expanduser().resolve()
     manifest = read_json(root/'manifest.json')
-    if manifest.get('title_id') != 'NPEA00275' or manifest.get('elf_sha256') != EU_ELF_SHA:
-        raise ValueError('Prepared manifest is not the verified EU input')
-    file_matches(root/'input/EBOOT.ELF',EU_ELF_SHA)
-    if sfo_title(root/'input/PARAM.SFO') != 'NPEA00275':
+    title = manifest.get('title_id')
+    release = RELEASES.get(title)
+    if release is None or manifest.get('elf_sha256') != release['elf_sha']:
+        raise ValueError('Prepared manifest is not a verified European or North American v1.00 input')
+    file_matches(root/'input/EBOOT.ELF',release['elf_sha'])
+    if sfo_title(root/'input/PARAM.SFO') != title:
         raise ValueError('PARAM.SFO title identity mismatch')
     if not manifest.get('originals_sha256_unchanged'):
         raise ValueError('Manifest lacks original-input verification')
     files = manifest.get('files',{})
-    if len(files) != 1689 or sum(item['size'] for item in files.values()) != 4598556544:
-        raise ValueError('Manifest does not contain the verified EU package file catalog')
+    if release['files'] and (len(files) != release['files'] or sum(item['size'] for item in files.values()) != release['bytes']):
+        raise ValueError('Manifest does not contain the verified package file catalog')
     overlay = manifest.get('authenticated_overlay',{})
     if set(overlay) != {'USRDIR/data/tj.edat'}:
         raise ValueError('Missing or unsupported authenticated overlay')
     item = overlay['USRDIR/data/tj.edat']
-    if item.get('plain_sha256') != EDAT_SHA or item.get('plain_size') != 22 or item.get('block_hash_verified') is not True:
+    edat_sha = release['edat_sha'] or item.get('plain_sha256')
+    if item.get('plain_sha256') != edat_sha or item.get('plain_size') != 22 or item.get('block_hash_verified') is not True:
         raise ValueError('EDAT authentication identity mismatch')
     for name, item in files.items():
         parts = PurePosixPath(name).parts
         if not parts or name != '/'.join(parts) or name.startswith('/') or any(p in ('.','..') for p in parts):
             raise ValueError('Unsafe manifest file path')
         if name in overlay:
-            file_matches(root/'assets'/name,EDAT_SHA,22)
+            file_matches(root/'assets'/name,edat_sha,22)
         else:
             file_matches(root/'assets'/name,item['source_sha256'],item['size'])
     file_matches(root/'input/PARAM.SFO',files['PARAM.SFO']['source_sha256'])
@@ -142,7 +153,7 @@ def clean_launch_environment(paths, prepared, saves, profile, disable_mlaa=False
             'SDL_GAMECONTROLLERCONFIG','SDL_GAMECONTROLLERCONFIG_FILE','SDL_JOYSTICK_HIDAPI',
             'SDL_VIDEODRIVER','SDL_AUDIODRIVER','SDL_IM_MODULE','XMODIFIERS',
             'SteamAppId','SteamGameId','STEAM_COMPAT_CLIENT_INSTALL_PATH','STEAM_RUNTIME',
-            'STEAM_GAMEPADUI','STEAM_INPUT','SDL_JOYSTICK_DEVICE','PS3_MODS_ROOT'}
+            'STEAM_GAMEPADUI','STEAM_INPUT','SDL_JOYSTICK_DEVICE','PS3_MODS_ROOT','PS3_SYSTEM_LANGUAGE','RL_SESSION'}
     env = {key:value for key,value in os.environ.items() if key in keep or key.startswith('LC_')}
     env.update(XDG_CONFIG_HOME=str(paths['config']),XDG_DATA_HOME=str(paths['data']),
                XDG_CACHE_HOME=str(paths['cache']),PS3_VFS_ROOT=str(prepared/'assets'),

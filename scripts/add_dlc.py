@@ -22,7 +22,7 @@ import tempfile
 import prepare_native_inputs as native
 from rap_license import rap_to_klicensee
 
-RELEASES = (native.EXPECTED_ID, "NPUA80523")
+RELEASES = tuple(native.RELEASES)
 SLOTS = {"USRDIR/data/dlc/dlc%04X.edat" % n for n in (*range(0x0000, 0x000C), *range(0x1000, 0x1009))}
 
 

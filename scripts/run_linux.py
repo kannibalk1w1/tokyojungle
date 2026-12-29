@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from linux_workflow import (ROOT,RECEIPT,EU_ELF_SHA,digest,read_json,file_matches,
+from linux_workflow import (ROOT,RECEIPT,digest,read_json,file_matches,
     validate_prepared,separate_code,xdg_paths,load_settings,write_json,clean_launch_environment)
 
 def main(argv=None):
@@ -48,7 +48,7 @@ def main(argv=None):
         env = clean_launch_environment(paths,prepared,saves,profile,disable_mlaa,render_scale,fullscreen,fps)
         receipt = read_json(build/RECEIPT)
         binary = build/'tokyojungle'
-        if (receipt.get('schema') != 1 or receipt.get('elf_sha256') != EU_ELF_SHA
+        if (receipt.get('schema') != 1 or receipt.get('elf_sha256') != manifest['elf_sha256']
             or receipt.get('renderer') != 'official-vulkan' or Path(receipt.get('binary','')).resolve() != binary):
             raise ValueError('Official build receipt identity/profile mismatch; rebuild with build_linux.py')
         separate_code(binary,prepared)

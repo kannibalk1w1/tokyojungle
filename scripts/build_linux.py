@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the official native title target using Clang/Ninja, with verified EU inputs."""
+"""Build the official native title target using Clang/Ninja, with verified inputs."""
 import argparse
 import json
 import os
@@ -9,8 +9,8 @@ import re
 import shutil
 import subprocess
 import sys
-from linux_workflow import (ROOT,TITLE,RECEIPT,EU_ELF_SHA,digest,validate_prepared,
-                            separate_code,write_json,read_json,file_matches)
+from linux_workflow import (ROOT,TITLE,RECEIPT,digest,validate_prepared,
+                            separate_code,write_json,read_json,file_matches,ELF_SHAS)
 
 DIAGNOSTICS = ('TJ_ENABLE_SPU_TRACE','TJ_ENABLE_SPU_LS_DIAGNOSTICS',
     'TJ_DIAG_GEOMETRY_FAST_DRAIN','TJ_DIAG_SPU_DIRECT_TAIL','TJ_DIAG_TASK9A00_DIRECT_TAIL',
@@ -18,7 +18,7 @@ DIAGNOSTICS = ('TJ_ENABLE_SPU_TRACE','TJ_ENABLE_SPU_LS_DIAGNOSTICS',
 
 def validate_spu_generation(prepared, manifest_path):
     manifest = read_json(manifest_path)
-    if manifest.get('schema') != 'tj-spu-generation-manifest/1' or manifest.get('input_elf',{}).get('sha256') != EU_ELF_SHA:
+    if manifest.get('schema') != 'tj-spu-generation-manifest/1' or manifest.get('input_elf',{}).get('sha256') not in ELF_SHAS:
         raise ValueError('SPU generation manifest identity/schema mismatch')
     backports = {entry['what'] for entry in manifest.get('backports',[])}
     if not {'compute_link_returns basic-block scan','RI10_TABLE orbi 0x06, xorhi 0x45, xorbi 0x46'} <= backports:
@@ -41,12 +41,15 @@ def validate_spu_generation(prepared, manifest_path):
         if not re.fullmatch(r'[A-Za-z0-9_]+',name) or name in names or image.get('undecoded_ri10_left') != 0:
             raise ValueError('Invalid, duplicate or undecoded SPU generation image')
         names.add(name)
-        offset = int(image['eboot_offset'],16)
-        size = image['size']
-        if offset < 0 or size <= 0 or offset+size > len(eboot):
-            raise ValueError('SPU image outside verified ELF')
-        if hashlib.sha256(eboot[offset:offset+size]).hexdigest() != image['image_sha256']:
+        # Both releases embed the same programs, at different offsets.
+        copies = list((TITLE/'generated/spu_images').glob('spu*_%s_%d.*' % (image['fingerprint'][2:],image['size'])))
+        if len(copies) != 1:
+            raise ValueError('Missing extracted SPU image: '+name)
+        program = copies[0].read_bytes()
+        if hashlib.sha256(program).hexdigest() != image['image_sha256']:
             raise ValueError('SPU embedded image identity mismatch: '+name)
+        if program not in eboot:
+            raise ValueError('SPU image is not in the verified ELF: '+name)
         folder = TITLE/'generated/spu_lifted'/name
         for filename,field in [('spu_recomp.c','spu_recomp_c_sha256'),
                                ('spu_recomp.h','spu_recomp_h_sha256'),
