@@ -78,6 +78,16 @@ else()
     message(STATUS "generated PPU VM fast access: OFF")
 endif()
 
+# The guest's vectors are big-endian: with SSSE3 every lane swap is one shuffle
+# instead of about seven instructions. x86-64-v2 (2009 and later CPUs) has it.
+set(TJ_GENERATED_PPU_ARCH "x86-64-v2" CACHE STRING
+    "-march for generated PPU code on x86-64 (empty = compiler default)")
+if(TJ_GENERATED_PPU_ARCH AND GENERATED_PPU_SOURCES AND NOT MSVC
+        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    set_property(SOURCE ${GENERATED_PPU_SOURCES} APPEND PROPERTY
+        COMPILE_OPTIONS "-march=${TJ_GENERATED_PPU_ARCH}")
+endif()
+
 if(NOT GENERATED_SOURCES)
     message(WARNING
         "No generated source files found in ${GENERATED_DIR}/\n"
