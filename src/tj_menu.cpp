@@ -156,7 +156,9 @@ void draw_menu()
     }
     const int f = 60 + rows * row + 10;
     c.text(20, f, p.items[s_row].help, INK);
-    c.text(20, f + 36, "L1/R1 page   Left/Right change   Circle close", DIM);
+    static const char* prompts = getenv("TJ_PROMPTS");
+    c.text(20, f + 36, prompts && !strcmp(prompts, "deck") ? "L1/R1 page   Left/Right change   B close"
+                                                            : "L1/R1 page   Left/Right change   Circle close", DIM);
     c.show((1280 - W) / 2, (720 - c.h) / 2);
 }
 
