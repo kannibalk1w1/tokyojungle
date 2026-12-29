@@ -985,6 +985,50 @@ void tj_survival_loader_result_trace(ppu_context* ctx, uint32_t return_ea,
         (unsigned long long)ctx->thread_id, (uint32_t)ctx->gpr[1]);
 }
 
+/* TJ_RNG_SEED=<n>: repeatable Survival worlds for benchmarks. Off by default.
+ * The game seeds its generators once at boot from the clock's nanoseconds
+ * (EU func_001F02B4): a TT800 table shared by every inlined user, and the
+ * C library rand() in the main thread's TLS. How many numbers are drawn before
+ * the world is built depends on timing, so a fixed boot seed is not enough.
+ * Reseed when the scene enters a new phase, and on every gameplay frame from
+ * the frame number. EU addresses only. */
+static void tj_rng_reseed(ppu_context* ctx, uint32_t seed, uint32_t phase, uint32_t n)
+{
+    uint64_t x = ((uint64_t)seed << 32) ^ ((uint64_t)phase << 20) ^ n;
+    auto next = [&x]() {            /* splitmix64 */
+        uint64_t z = (x += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return (uint32_t)((z ^ (z >> 31)) >> 16);
+    };
+    const uint32_t table = vm_read32((uint32_t)ctx->gpr[2] + 0x1408);
+    for (uint32_t i = 0; i < 25; ++i) vm_write32(table + 4 * i, next());
+    vm_write32(table + 0x64, 0);
+    const uint32_t tls = (uint32_t)ctx->gpr[13];
+    vm_write32(tls - 28672, next());
+    vm_write8(tls - 28664, 0);
+}
+
+static void tj_rng_scene(ppu_context* ctx, uint32_t scene, uint32_t site)
+{
+    static const char* env = getenv("TJ_RNG_SEED");
+    if (!env || site != 0 || ctx->thread_id != 1) return;
+    static const uint32_t seed = (uint32_t)strtoul(env, nullptr, 0);
+    static uint32_t last = ~0u, n = 0;
+    const uint32_t mode = vm_read32(scene + 0x490), state = vm_read32(scene + 0x498);
+    const uint32_t loading = vm_read8(scene + 0x504), counting = vm_read32(scene + 0x500) != 0;
+    const uint32_t phase = (mode & 7) << 10 | (state & 255) << 2 | (loading ? 2 : 0) | counting;
+    const bool fresh = phase != last;
+    if (fresh) {
+        fprintf(stderr, "[TJ-RNG] mode=%u state=%u loading=%u counting=%u after %u frames\n",
+                mode, state, loading, counting, n);
+        last = phase; n = 0;
+    }
+    if (fresh || (mode == 2 && state == 16))   /* 16 = playing */
+        tj_rng_reseed(ctx, seed, phase, n);
+    ++n;
+}
+
 /* TJ_SCENE_STATE=1: trace the Survival scene's post-loading state machine.
  * TJ_SCENE_READY=1: emit one compact marker after that state machine returns
  * to its idle state, allowing the bounded harness to inject movement only
@@ -997,6 +1041,7 @@ extern "C" void cellPadDebugPulse(uint16_t buttons, uint32_t hold_ms);
 void tj_survival_scene_state_trace(ppu_context* ctx, uint32_t scene_ea,
                                    uint32_t site)
 {
+    if (ctx && scene_ea) tj_rng_scene(ctx, scene_ea, site);
     const bool trace_state = getenv("TJ_SCENE_STATE") != nullptr;
     const bool report_ready = getenv("TJ_SCENE_READY") != nullptr;
     const bool title_gate = getenv("TJ_TITLE_GATE") != nullptr;
