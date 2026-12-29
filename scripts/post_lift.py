@@ -815,7 +815,40 @@ def place_for_input(ident):
     return unplaced
 
 
+PLAIN_CTX = b"(ppu_context* ctx) {\n"
+NO_OVERLAP_CTX = b"(ppu_context* __restrict ctx) {\n"
+
+
+def mark_no_overlap(on):
+    """Tell the compiler, function by function, that guest memory never overlaps
+    the register file, so it need not
+    write registers back around every guest store. The other patches match the
+    lifter's own signature: off while they run, on when they are done."""
+    old, new = (PLAIN_CTX, NO_OVERLAP_CTX) if on else (NO_OVERLAP_CTX, PLAIN_CTX)
+    count = 0
+    for path in glob.glob(RECOMP_GLOB):
+        with open(path, "rb") as f:
+            text = f.read()
+        lines = text.splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            if line.startswith(b"void func_") and line.endswith(old):
+                lines[i] = line[:-len(old)] + new
+                count += 1
+        if count:
+            with open(path, "wb") as f:
+                f.write(b"".join(lines))
+    return count
+
+
 def main():
+    mark_no_overlap(False)
+    try:
+        return patch_all()
+    finally:
+        print("post_lift: no-overlap registers in %d functions" % mark_no_overlap(True))
+
+
+def patch_all():
     parser = argparse.ArgumentParser()
     parser.add_argument("--vector-minmax-be-only", action="store_true",
                         help="repair only big-endian vminfp/vmaxfp storage")
