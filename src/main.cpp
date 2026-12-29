@@ -2950,7 +2950,8 @@ int main(int argc, char* argv[])
 
     tj_cores_start();
 #ifndef _WIN32
-    extern void tj_menu_init(void);
+    extern void tj_mods_init(void), tj_menu_init(void);
+    tj_mods_init();
     tj_menu_init();
 #endif
 
@@ -3090,6 +3091,11 @@ int main(int argc, char* argv[])
         vm_shutdown();
         return EXIT_FAILURE;
     }
+
+#ifndef _WIN32
+    extern void tj_mods_apply_stats(void);
+    tj_mods_apply_stats();
+#endif
 
     printf("[TJ] Code: 0x%08X (%.1f MB), Data: 0x%08X (%.1f KB + %.1f MB BSS)\n",
            elf.code_base, elf.code_size / (1024.0 * 1024.0),

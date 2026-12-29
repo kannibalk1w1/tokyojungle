@@ -107,7 +107,7 @@ const uint32_t PLAYER = 0x3D0920;     /* pointer to player one's animal */
 
 bool s_open, s_drain;
 int s_page, s_row;
-std::atomic<bool> s_cheated;           /* a cheat or developer option was on since the game started */
+std::atomic<bool> s_cheated, s_modded; /* a cheat or developer option was on since the game started */
 
 uint64_t now_ms()
 {
@@ -201,7 +201,8 @@ void draw_menu()
         c.text(20, f, t.hidden && !sceNpTrophyHostUnlockTime(t.id) ? "" : t.detail.c_str(), INK);
     }
     if (s_page == 1 || s_page == 2)
-        c.text(20, 60 + (rows - 1) * row + 4, s_cheated ? "New scores do not count until you restart the game"
+        c.text(20, 60 + (rows - 1) * row + 4, s_modded ? "Scores do not count with the mods you use now"
+                                                  : s_cheated ? "New scores do not count until you restart the game"
                                                   : "Scores do not count once one of these was used", s_cheated ? HOT : DIM);
     static const char* prompts = getenv("TJ_PROMPTS");
     c.text(20, f + 36, prompts && !strcmp(prompts, "deck") ? "L1/R1 page   Left/Right change   B close"
@@ -250,6 +251,7 @@ void achievements_start()
     const bool on = rl_ach_init("ps3", nullptr, nullptr) != 0;
     if (on) fprintf(stderr, "[TJ-TROPHY] connected to RecompLauncher\n");
     if (getenv("TJ_RNG_SEED") || getenv("TJ_POKE_CMD")) achievements_casual("debug");
+    if (s_cheated) achievements_casual("mods");
 }
 void achievements_frame()
 {
@@ -548,6 +550,9 @@ void tj_menu_guest_frame(uint32_t mode)
             guest_put(it, v);
         }
 }
+
+/* A mod changes how the game plays (tj_mods.cpp). */
+void tj_menu_scores_off(void) { s_cheated = s_modded = true; }
 
 /* Before the pad is initialised. Starts from what the launcher asked for. */
 void tj_menu_init(void)
