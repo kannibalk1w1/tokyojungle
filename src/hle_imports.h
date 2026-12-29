@@ -610,7 +610,12 @@ static void hle_generic_named(ppu_context* ctx) {
                tj_import_name(slot), slot, (uint32_t)ctx->gpr[3],
                (uint32_t)ctx->gpr[4], (uint32_t)ctx->gpr[5]);
 
-    if (nid && ps3_hle_has(nid) && !tj_keep_on_tj(tj_import_name(slot))) {
+    /* Yes is final (nothing unregisters, TJ_KEEP does not change), so only the
+     * first call of an import looks it up; the game makes ~900 a frame. */
+    static unsigned char routed[TJ_GENERIC_MAX];
+    if (!routed[idx] && nid && ps3_hle_has(nid) && !tj_keep_on_tj(tj_import_name(slot)))
+        routed[idx] = 1;
+    if (routed[idx]) {
         if (!seen[idx]) {
             seen[idx] = 1;
             printf("[import] -> ps3recomp %s (NID 0x%08X)\n",

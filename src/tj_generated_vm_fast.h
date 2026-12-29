@@ -41,7 +41,12 @@ void     vm_write64(uint64_t addr, uint64_t val);
 #ifdef __cplusplus
 }
 #endif
-static inline bool tj_generated_vm_store_is_watched(uint32_t ea, uint32_t width)
+#if defined(__GNUC__) || defined(__clang__)
+#define TJ_VM_INLINE static inline __attribute__((always_inline))
+#else
+#define TJ_VM_INLINE static __forceinline
+#endif
+TJ_VM_INLINE bool tj_generated_vm_store_is_watched(uint32_t ea, uint32_t width)
 {
     /* The first comparison also excludes the disabled UINT64_MAX sentinel.
      * Use wide range arithmetic so a high guest address cannot wrap to zero. */
@@ -126,13 +131,13 @@ static inline void tj_generated_vm_volatile_store64(uint8_t* address, uint64_t v
 #endif
 }
 
-static inline uint8_t tj_generated_vm_read8(uint64_t addr)
+TJ_VM_INLINE uint8_t tj_generated_vm_read8(uint64_t addr)
 {
     const uint32_t ea = (uint32_t)addr;
     return tj_generated_vm_volatile_load8(vm_base + ea);
 }
 
-static inline uint16_t tj_generated_vm_read16(uint64_t addr)
+TJ_VM_INLINE uint16_t tj_generated_vm_read16(uint64_t addr)
 {
     const uint32_t ea = (uint32_t)addr;
     if ((ea & 1u) == 0)
@@ -141,7 +146,7 @@ static inline uint16_t tj_generated_vm_read16(uint64_t addr)
     return ((uint16_t)bytes[0] << 8) | bytes[1];
 }
 
-static inline uint32_t tj_generated_vm_read32(uint64_t addr)
+TJ_VM_INLINE uint32_t tj_generated_vm_read32(uint64_t addr)
 {
     const uint32_t ea = (uint32_t)addr;
     /* cellGcmFinish relies on the runtime's paced ref publication on poll. */
@@ -156,7 +161,7 @@ static inline uint32_t tj_generated_vm_read32(uint64_t addr)
            bytes[3];
 }
 
-static inline uint64_t tj_generated_vm_read64(uint64_t addr)
+TJ_VM_INLINE uint64_t tj_generated_vm_read64(uint64_t addr)
 {
     const uint32_t ea = (uint32_t)addr;
     if ((ea & 7u) == 0)
@@ -172,7 +177,7 @@ static inline uint64_t tj_generated_vm_read64(uint64_t addr)
            bytes[7];
 }
 
-static inline void tj_generated_vm_write8(uint64_t addr, uint8_t value)
+TJ_VM_INLINE void tj_generated_vm_write8(uint64_t addr, uint8_t value)
 {
     const uint32_t ea = (uint32_t)addr;
     if (tj_generated_vm_store_is_watched(ea, 1)) [[unlikely]] {
@@ -182,7 +187,7 @@ static inline void tj_generated_vm_write8(uint64_t addr, uint8_t value)
     tj_generated_vm_volatile_store8(vm_base + ea, value);
 }
 
-static inline void tj_generated_vm_write16(uint64_t addr, uint16_t value)
+TJ_VM_INLINE void tj_generated_vm_write16(uint64_t addr, uint16_t value)
 {
     const uint32_t ea = (uint32_t)addr;
     if (tj_generated_vm_store_is_watched(ea, 2)) [[unlikely]] {
@@ -198,7 +203,7 @@ static inline void tj_generated_vm_write16(uint64_t addr, uint16_t value)
     bytes[1] = (uint8_t)value;
 }
 
-static inline void tj_generated_vm_write32(uint64_t addr, uint32_t value)
+TJ_VM_INLINE void tj_generated_vm_write32(uint64_t addr, uint32_t value)
 {
     const uint32_t ea = (uint32_t)addr;
     if (tj_generated_vm_store_is_watched(ea, 4)) [[unlikely]] {
@@ -216,7 +221,7 @@ static inline void tj_generated_vm_write32(uint64_t addr, uint32_t value)
     bytes[3] = (uint8_t)value;
 }
 
-static inline void tj_generated_vm_write64(uint64_t addr, uint64_t value)
+TJ_VM_INLINE void tj_generated_vm_write64(uint64_t addr, uint64_t value)
 {
     const uint32_t ea = (uint32_t)addr;
     if (tj_generated_vm_store_is_watched(ea, 8)) [[unlikely]] {

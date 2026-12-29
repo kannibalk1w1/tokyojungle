@@ -59,14 +59,57 @@ struct HleHeapBlock {
 static constexpr uint32_t HLE_HEAP_MAX_BLOCKS = 65536;
 static HleHeapBlock g_heap_blocks[HLE_HEAP_MAX_BLOCKS];
 static uint32_t g_heap_block_count = 0;
+static uint32_t g_heap_first_free = 0;   // no block below this index is free
+// Size of each free block, 0 for a used one: the first-fit search reads only
+// this. Same order as g_heap_blocks; the spare entries let it read in groups.
+static constexpr uint32_t HLE_HEAP_GROUP = 16;
+static uint32_t g_heap_free_size[HLE_HEAP_MAX_BLOCKS + HLE_HEAP_GROUP];
 static std::mutex g_heap_mutex;
+
+// The table is ordered by address. Index of the block starting at addr, or
+// g_heap_block_count.
+static uint32_t hle_heap_find_locked(uint32_t addr) {
+    uint32_t lo = 0, hi = g_heap_block_count;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (g_heap_blocks[mid].addr < addr) lo = mid + 1; else hi = mid;
+    }
+    return lo < g_heap_block_count && g_heap_blocks[lo].addr == addr ? lo : g_heap_block_count;
+}
+
+static void hle_heap_set_locked(uint32_t index, const HleHeapBlock& block) {
+    g_heap_blocks[index] = block;
+    g_heap_free_size[index] = block.free ? block.size : 0;
+}
+
+static void hle_heap_remove_locked(uint32_t index) {
+    const uint32_t after = g_heap_block_count - index - 1;
+    memmove(&g_heap_blocks[index], &g_heap_blocks[index + 1], after * sizeof(HleHeapBlock));
+    memmove(&g_heap_free_size[index], &g_heap_free_size[index + 1], after * sizeof(uint32_t));
+    g_heap_free_size[--g_heap_block_count] = 0;
+}
+
+// First index >= index of a free block of at least size bytes, or the count.
+static uint32_t hle_heap_next_fit_locked(uint32_t index, uint32_t size) {
+    for (; index < g_heap_block_count; index += HLE_HEAP_GROUP) {
+        uint32_t hit = 0;
+        for (uint32_t k = 0; k < HLE_HEAP_GROUP; k++)
+            hit |= g_heap_free_size[index + k] >= size;
+        if (!hit) continue;
+        while (g_heap_free_size[index] < size) index++;
+        return index;
+    }
+    return g_heap_block_count;
+}
 
 static bool hle_heap_insert_locked(uint32_t index, const HleHeapBlock& block) {
     if (g_heap_block_count >= HLE_HEAP_MAX_BLOCKS || index > g_heap_block_count)
         return false;
     memmove(&g_heap_blocks[index + 1], &g_heap_blocks[index],
             (g_heap_block_count - index) * sizeof(HleHeapBlock));
-    g_heap_blocks[index] = block;
+    memmove(&g_heap_free_size[index + 1], &g_heap_free_size[index],
+            (g_heap_block_count - index) * sizeof(uint32_t));
+    hle_heap_set_locked(index, block);
     g_heap_block_count++;
     return true;
 }
@@ -80,8 +123,8 @@ void hle_heap_init() {
     memset(vm_base + g_heap_base, 0, g_heap_gcm_hole_begin - g_heap_base);
     vm_commit(g_heap_gcm_hole_end, g_heap_end - g_heap_gcm_hole_end);
     memset(vm_base + g_heap_gcm_hole_end, 0, g_heap_end - g_heap_gcm_hole_end);
-    g_heap_blocks[0] = {g_heap_base, g_heap_gcm_hole_begin - g_heap_base, true};
-    g_heap_blocks[1] = {g_heap_gcm_hole_end, g_heap_end - g_heap_gcm_hole_end, true};
+    hle_heap_set_locked(0, {g_heap_base, g_heap_gcm_hole_begin - g_heap_base, true});
+    hle_heap_set_locked(1, {g_heap_gcm_hole_end, g_heap_end - g_heap_gcm_hole_end, true});
     g_heap_block_count = 2;
     g_heap_inited = 1;
     printf("[HLE] Free-list heap initialized: 0x%08X - 0x%08X (GCM hole 0x%08X - 0x%08X)\n",
@@ -104,9 +147,10 @@ static uint32_t hle_alloc_aligned(uint32_t size, uint32_t align) {
     uint32_t result = 0;
     {
         std::lock_guard<std::mutex> lock(g_heap_mutex);
-        for (uint32_t i = 0; i < g_heap_block_count; i++) {
-            HleHeapBlock old = g_heap_blocks[i];
-            if (!old.free) continue;
+        g_heap_first_free = hle_heap_next_fit_locked(g_heap_first_free, 1);
+        for (uint32_t i = hle_heap_next_fit_locked(g_heap_first_free, size);
+             i < g_heap_block_count; i = hle_heap_next_fit_locked(i + 1, size)) {
+            const HleHeapBlock old = g_heap_blocks[i];
             uint64_t aligned = ((uint64_t)old.addr + align - 1) & ~((uint64_t)align - 1);
             uint64_t old_end = (uint64_t)old.addr + old.size;
             uint64_t end = aligned + size;
@@ -118,10 +162,10 @@ static uint32_t hle_alloc_aligned(uint32_t size, uint32_t align) {
             if (g_heap_block_count + needed > HLE_HEAP_MAX_BLOCKS) break;
 
             if (prefix) {
-                g_heap_blocks[i] = {old.addr, prefix, true};
+                hle_heap_set_locked(i, {old.addr, prefix, true});
                 hle_heap_insert_locked(++i, {(uint32_t)aligned, size, false});
             } else {
-                g_heap_blocks[i] = {(uint32_t)aligned, size, false};
+                hle_heap_set_locked(i, {(uint32_t)aligned, size, false});
             }
             if (suffix)
                 hle_heap_insert_locked(i + 1, {(uint32_t)end, suffix, true});
@@ -166,35 +210,28 @@ uint32_t hle_memalign(uint32_t align, uint32_t size) {
 void hle_free(uint32_t addr) {
     if (!addr || !g_heap_inited) return;
     std::lock_guard<std::mutex> lock(g_heap_mutex);
-    for (uint32_t i = 0; i < g_heap_block_count; i++) {
-        if (g_heap_blocks[i].addr != addr || g_heap_blocks[i].free) continue;
-        g_heap_blocks[i].free = true;
-        if (i > 0 && g_heap_blocks[i - 1].free &&
-            g_heap_blocks[i - 1].addr + g_heap_blocks[i - 1].size == g_heap_blocks[i].addr) {
-            g_heap_blocks[i - 1].size += g_heap_blocks[i].size;
-            memmove(&g_heap_blocks[i], &g_heap_blocks[i + 1],
-                    (g_heap_block_count - i - 1) * sizeof(HleHeapBlock));
-            g_heap_block_count--;
-            i--;
-        }
-        if (i + 1 < g_heap_block_count && g_heap_blocks[i + 1].free &&
-            g_heap_blocks[i].addr + g_heap_blocks[i].size == g_heap_blocks[i + 1].addr) {
-            g_heap_blocks[i].size += g_heap_blocks[i + 1].size;
-            memmove(&g_heap_blocks[i + 1], &g_heap_blocks[i + 2],
-                    (g_heap_block_count - i - 2) * sizeof(HleHeapBlock));
-            g_heap_block_count--;
-        }
-        return;
+    uint32_t i = hle_heap_find_locked(addr);
+    if (i == g_heap_block_count || g_heap_blocks[i].free) return;
+    g_heap_blocks[i].free = true;
+    if (i > 0 && g_heap_blocks[i - 1].free &&
+        g_heap_blocks[i - 1].addr + g_heap_blocks[i - 1].size == g_heap_blocks[i].addr) {
+        g_heap_blocks[i - 1].size += g_heap_blocks[i].size;
+        hle_heap_remove_locked(i--);
     }
+    if (i + 1 < g_heap_block_count && g_heap_blocks[i + 1].free &&
+        g_heap_blocks[i].addr + g_heap_blocks[i].size == g_heap_blocks[i + 1].addr) {
+        g_heap_blocks[i].size += g_heap_blocks[i + 1].size;
+        hle_heap_remove_locked(i + 1);
+    }
+    g_heap_free_size[i] = g_heap_blocks[i].size;
+    if (i < g_heap_first_free) g_heap_first_free = i;
 }
 
 uint32_t hle_allocation_size(uint32_t addr) {
     if (!addr || !g_heap_inited) return 0;
     std::lock_guard<std::mutex> lock(g_heap_mutex);
-    for (uint32_t i = 0; i < g_heap_block_count; i++)
-        if (g_heap_blocks[i].addr == addr && !g_heap_blocks[i].free)
-            return g_heap_blocks[i].size;
-    return 0;
+    const uint32_t i = hle_heap_find_locked(addr);
+    return i < g_heap_block_count && !g_heap_blocks[i].free ? g_heap_blocks[i].size : 0;
 }
 
 /* ========================================================================
