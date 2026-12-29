@@ -377,7 +377,7 @@ add_executable(tokyojungle
     ${GENERATED_SOURCES}
 )
 if(NOT WIN32)
-    target_sources(tokyojungle PRIVATE src/tj_menu.cpp)   # in-game settings menu (SDL pad hook)
+    target_sources(tokyojungle PRIVATE src/tj_menu.cpp src/tj_trophies.cpp)   # in-game settings menu (SDL pad hook)
 endif()
 if(TJ_VM_BASE_CONST)
     target_link_options(tokyojungle PRIVATE "LINKER:--defsym=tj_vm_base_const=vm_base")

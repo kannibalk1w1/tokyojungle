@@ -16,6 +16,7 @@
  * Cheats and developer switches are off at every start. */
 #include "recomp_bridge.h"
 #include "tj_menu_font.h"
+#include "tj_trophies.h"
 #include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,7 +92,9 @@ page pages[] = {
     { "Graphics", graphics, COUNT(graphics) },
     { "Cheats", cheats, COUNT(cheats) },
     { "Developer", developer, COUNT(developer) },
+    { "Trophies", nullptr, 0 },          /* rows come from the game's trophy pack */
 };
+enum { TROPHIES = 3 };
 
 const uint32_t PLAYER = 0x3D0920;     /* pointer to player one's animal */
 
@@ -132,11 +135,33 @@ struct canvas {
                 }
         }
     }
+    void picture(int x, int y, int size, const uint32_t* src)     /* opaque, size x size */
+    {
+        for (int j = 0; j < size && y + j < h; j++)
+            for (int i = 0; i < size && x + i < w; i++) px[(size_t)(y + j) * w + x + i] = src[j * size + i];
+    }
     void show(int x, int y) { rsx_vkb_overlay(px.data(), (uint32_t)w, (uint32_t)h, (uint32_t)x, (uint32_t)y); }
 };
 constexpr uint32_t rgb(uint32_t r, uint32_t g, uint32_t b) { return 0xFF000000u | b << 16 | g << 8 | r; }
 const uint32_t INK = rgb(236, 236, 230), DIM = rgb(150, 154, 150), PAPER = rgb(22, 25, 24),
                BAR = rgb(52, 60, 56), HOT = rgb(255, 196, 64);
+
+const char* const grades[] = { "", "Platinum", "Gold", "Silver", "Bronze" };
+void trophy_row(canvas& c, int i, int y)
+{
+    const tj_trophy& t = tj_trophies()[i];
+    const uint64_t when = sceNpTrophyHostUnlockTime(t.id);
+    const bool secret = t.hidden && !when;
+    c.text(20, y, secret ? "Hidden trophy" : t.name.c_str(), when ? HOT : i == s_row ? INK : DIM);
+    char v[40] = "locked";
+    if (when > 1) {
+        const time_t w = (time_t)when;
+        struct tm d;
+        if (localtime_r(&w, &d)) strftime(v, sizeof v, "%Y-%m-%d", &d);
+    } else if (when) strcpy(v, "unlocked");
+    char line[64]; snprintf(line, sizeof line, "%s  %10s", grades[t.grade], v);
+    c.text(c.w - 20 - (int)strlen(line) * TJ_FONT_W, y, line, when ? INK : DIM);
+}
 
 void draw_menu()
 {
@@ -153,14 +178,20 @@ void draw_menu()
     const int first = s_row >= rows ? s_row - rows + 1 : 0;
     for (int i = first; i < p.count && i < first + rows; i++) {
         const int y = 60 + (i - first) * row;
-        const item& it = p.items[i];
         if (i == s_row) c.fill(8, y, W - 16, row, BAR);
+        if (s_page == TROPHIES) { trophy_row(c, i, y + 4); continue; }
+        const item& it = p.items[i];
         c.text(20, y + 4, it.label, i == s_row ? INK : DIM);
         char v[40]; snprintf(v, sizeof v, i == s_row ? "< %s >" : "%s", it.choices[it.sel].name);
         c.text(W - 20 - (int)strlen(v) * TJ_FONT_W, y + 4, v, it.sel && it.type != HOST ? HOT : i == s_row ? INK : DIM);
     }
     const int f = 60 + rows * row + 10;
-    c.text(20, f, p.items[s_row].help, INK);
+    if (s_page != TROPHIES) c.text(20, f, p.items[s_row].help, INK);
+    else if (!p.count) c.text(20, f, "The game's trophy pack was not found", INK);
+    else {
+        const tj_trophy& t = tj_trophies()[s_row];
+        c.text(20, f, t.hidden && !sceNpTrophyHostUnlockTime(t.id) ? "" : t.detail.c_str(), INK);
+    }
     static const char* prompts = getenv("TJ_PROMPTS");
     c.text(20, f + 36, prompts && !strcmp(prompts, "deck") ? "L1/R1 page   Left/Right change   B close"
                                                             : "L1/R1 page   Left/Right change   Circle close", DIM);
@@ -173,6 +204,28 @@ void draw_counter()
     canvas c(12 + (int)strlen(v) * TJ_FONT_W, TJ_FONT_H + 4, PAPER);
     c.text(6, 2, v, INK);
     c.show(1280 - c.w - 12, 12);
+}
+
+/* The pop-up for an unlocked trophy: its picture, name and grade. */
+void draw_popup(const tj_trophy& t)
+{
+    enum { ICON = 80 };
+    char line[64]; snprintf(line, sizeof line, "%s trophy", grades[t.grade]);
+    const int chars = (int)(t.name.size() > strlen(line) ? t.name.size() : strlen(line));
+    canvas c(ICON + 36 + chars * TJ_FONT_W, ICON + 16, PAPER);
+    std::vector<uint32_t> icon;
+    if (tj_trophy_icon(t.id, ICON, icon)) c.picture(8, 8, ICON, icon.data());
+    c.text(ICON + 20, 20, t.name.c_str(), INK);
+    c.text(ICON + 20, 52, line, HOT);
+    c.show(1280 - c.w - 24, 24);
+}
+std::atomic<uint32_t> s_new_trophies[4];        /* set by the guest, shown by the pad thread */
+void on_unlock(int id) { if (id >= 0 && id < 128) s_new_trophies[id / 32] |= 1u << (id % 32); }
+const tj_trophy* next_trophy()
+{
+    for (const tj_trophy& t : tj_trophies())
+        if (t.id >= 0 && t.id < 128 && (s_new_trophies[t.id / 32].fetch_and(~(1u << (t.id % 32))) >> (t.id % 32) & 1)) return &t;
+    return nullptr;
 }
 
 /* ---- settings ----------------------------------------------------------- */
@@ -188,6 +241,7 @@ void profile_from_parts()
 }
 void change(int by)
 {
+    if (s_page == TROPHIES) return;
     item& it = pages[s_page].items[s_row];
     const bool profile = s_page == 0 && s_row == G_PROFILE;
     const int n = profile ? 3 : it.count;       /* Custom is only ever shown */
@@ -255,13 +309,14 @@ void load_settings()
 
 int on_poll(unsigned b, int key)
 {
-    static unsigned prev; static int prev_key; static uint64_t repeat, counted; static bool counter;
+    static unsigned prev; static int prev_key; static uint64_t repeat, counted, popup; static bool counter;
     const unsigned hit = b & ~prev;
     const bool toggle = ((b & (L3 | R3)) == (L3 | R3) && (prev & (L3 | R3)) != (L3 | R3)) || (key && !prev_key);
     prev = b; prev_key = key;
     const uint64_t t = now_ms();
     if (toggle || (s_open && (hit & CIRCLE))) {
         s_open = !s_open; s_drain = true;
+        popup = 0;
         if (s_open) draw_menu(); else { rsx_vkb_overlay(nullptr, 0, 0, 0, 0); counter = false; save_settings(); }
     } else if (s_open) {
         unsigned act = hit;
@@ -269,18 +324,22 @@ int on_poll(unsigned b, int key)
         if (hit & dirs) repeat = t + 400;
         else if (dirs && t >= repeat) { act |= dirs; repeat = t + 120; }
         const page& p = pages[s_page];
-        if (act & UP)   s_row = (s_row + p.count - 1) % p.count;
-        if (act & DOWN) s_row = (s_row + 1) % p.count;
+        if (p.count && (act & UP))   s_row = (s_row + p.count - 1) % p.count;
+        if (p.count && (act & DOWN)) s_row = (s_row + 1) % p.count;
         if (act & LEFT) change(-1);
         if (act & (RIGHT | CROSS)) change(1);
         if (act & (L1 | R1)) { s_page = (s_page + ((act & R1) ? 1 : COUNT(pages) - 1)) % COUNT(pages); s_row = 0; }
         if (act & (UP | DOWN | LEFT | RIGHT | CROSS | L1 | R1)) draw_menu();
     }
     if (!s_open) {
+        if (popup && t >= popup) { popup = 0; rsx_vkb_overlay(nullptr, 0, 0, 0, 0); counter = false; }
+        if (!popup)
+            if (const tj_trophy* won = next_trophy()) { draw_popup(*won); popup = t + 6000; }
         const bool want = graphics[G_COUNTER].sel != 0;
-        if (want && (!counter || t - counted >= 500)) { draw_counter(); counted = t; }
+        if (popup) ;                                    /* the counter waits its turn */
+        else if (want && (!counter || t - counted >= 500)) { draw_counter(); counted = t; }
         else if (!want && counter) rsx_vkb_overlay(nullptr, 0, 0, 0, 0);
-        counter = want;
+        if (!popup) counter = want;
         if (s_drain && !b && !key) s_drain = false;     /* the closing press stays ours */
     }
     return s_open || s_drain;
@@ -292,7 +351,7 @@ void guest_put(const item& it, uint32_t v) { if (it.type == U8) vm_write8(it.ea,
 } // namespace
 
 /* TJ_POKE_CMD=<file>: read and write guest variables from a test script. Each
- * line is "<addr> <u8|u32|f32> [value]"; values read are logged. The file is
+ * line is "<addr> <u8|u32|f32> [value]" or "trophy <id>"; values read are logged. The file is
  * removed once done. Off unless the variable is set. */
 static void poke_poll(void)
 {
@@ -305,6 +364,11 @@ static void poke_poll(void)
     char line[128], type[8], value[32];
     while (fgets(line, sizeof line, f)) {
         unsigned ea;
+        int trophy;
+        if (sscanf(line, "trophy %d", &trophy) == 1) {      /* a real unlock: set TJ_TROPHY_DIR in tests */
+            fprintf(stderr, "[TJ-POKE] trophy %d = 0x%X\n", trophy, (unsigned)sceNpTrophyUnlockTrophy(0, 0, trophy, nullptr));
+            continue;
+        }
         const int n = sscanf(line, "%x %7s %31s", &ea, type, value);
         if (n < 2) continue;
         const bool byte = !strcmp(type, "u8"), real = !strcmp(type, "f32");
@@ -328,7 +392,7 @@ void tj_menu_guest_frame(void)
 {
     poke_poll();
     for (page& p : pages)
-        for (int i = 0; i < p.count; i++) {
+        for (int i = 0; p.items && i < p.count; i++) {
             item& it = p.items[i];
             if (it.type == HOST) continue;
             const int sel = it.sel;
@@ -369,6 +433,8 @@ void tj_menu_init(void)
     load_settings();
     current(s_saved);
     profile_from_parts();
+    pages[TROPHIES].count = (int)tj_trophies().size();
+    sceNpTrophySetHostUnlockHook(on_unlock);
     cellPadSetHostMenu(on_poll);
     fprintf(stderr, "[TJ-MENU] ready: L3+R3 or F1\n");
 }
