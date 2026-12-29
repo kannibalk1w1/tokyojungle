@@ -75,7 +75,7 @@ item graphics[] = {
     PICK("Render scale", "Higher is sharper and slower", HOST, 0, scales),
     PICK("Frame rate", "60 needs a scale the machine can hold", HOST, 0, rates),
     PICK("Smooth edges (FXAA)", "Best at 1x; higher scales do without", HOST, 0, off_on),
-    PICK("Sharper upscaling (FSR)", "For a screen finer than the render scale", HOST, 0, off_on),
+    PICK("Sharper upscaling (FSR)", "For a 1080p or larger screen; costs about 8 fps on a Deck", HOST, 0, off_on),
     PICK("Fill the screen", "On a screen that is not 16:9: shows more of the city", HOST, 0, off_on),
     PICK("Show frame rate", "", HOST, 0, off_on),
 };
