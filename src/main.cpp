@@ -3095,6 +3095,7 @@ int main(int argc, char* argv[])
 #ifndef _WIN32
     extern void tj_mods_apply_stats(void);
     tj_mods_apply_stats();
+    { void tj_menu_boot_pokes(void); tj_menu_boot_pokes(); }
 #endif
 
     printf("[TJ] Code: 0x%08X (%.1f MB), Data: 0x%08X (%.1f KB + %.1f MB BSS)\n",

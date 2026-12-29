@@ -519,6 +519,18 @@ static void poke_poll(void)
     remove(path);
 }
 
+/* TJ_POKE_BOOT="<addr>=<number>,...": constants changed before the game starts, for tests. */
+void tj_menu_boot_pokes(void)
+{
+    const char* p = getenv("TJ_POKE_BOOT");
+    unsigned ea; float r; int n = 0;
+    for (; p && sscanf(p, "%x=%f%n", &ea, &r, &n) == 2; p += n + (p[n] == ',')) {
+        uint32_t v; memcpy(&v, &r, 4);
+        fprintf(stderr, "[TJ-POKE] boot %08X = %g\n", ea, r);
+        vm_write32(ea, v);
+    }
+}
+
 /* Guest main thread, once a frame. */
 void tj_menu_guest_frame(uint32_t mode)
 {
