@@ -247,6 +247,29 @@ void achievements_start()
     if (on) fprintf(stderr, "[TJ-TROPHY] connected to RecompLauncher\n");
     if (getenv("TJ_RNG_SEED") || getenv("TJ_POKE_CMD")) achievements_casual("debug");
 }
+/* The game's own table of best Survival scores, in its save data: 0xE8 bytes a board, the score
+ * at +0x60, in use at +0x70. Boards 0-9 are best of the day, week, month and overall; 10 is the
+ * best single player run, 11 the best with a partner, 12 + n the best with animal n (0-51). The game sent
+ * them to the PSN rankings, long gone. Our boards: 1 single player, 2 with a partner, 3 + n animal n.
+ * A score counts when a run sets it, not when a save brings it along. */
+void leaderboards_frame()
+{
+    enum { TABLE = 0xBB21B8 + 0x2C00, SIZE = 0xE8, FIRST = 10, BOARDS = 2 + 52 };
+    static uint32_t best[BOARDS];
+    static unsigned loads, settle = 600;                    /* frames: 10 s after a save is read */
+    const unsigned n = cellSaveDataHostReadCount();
+    if (n != loads) { loads = n; settle = 600; }
+    for (int i = 0; i < BOARDS; i++) {
+        const uint32_t ea = TABLE + (FIRST + i) * SIZE;
+        const uint32_t score = vm_read8(ea + 0x70) ? vm_read32(ea + 0x60) : 0;
+        if (score > best[i] && !settle && score <= 0x7FFFFFFFu) {
+            rl_ach_lboard((uint32_t)(1 + i), (int32_t)score);
+            fprintf(stderr, "[TJ-SCORE] new best on board %d: %u\n", 1 + i, score);
+        }
+        best[i] = score;
+    }
+    if (settle) settle--;
+}
 void achievements_frame()
 {
     static bool earlier; static unsigned loads;
@@ -257,6 +280,7 @@ void achievements_frame()
     }
     const unsigned n = cellSaveDataHostReadCount();
     if (n != loads) { loads = n; rl_ach_save_loaded(); }
+    leaderboards_frame();
     rl_ach_frame();
 }
 #else

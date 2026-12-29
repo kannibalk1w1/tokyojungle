@@ -1110,14 +1110,17 @@ void tj_survival_scene_state_trace(ppu_context* ctx, uint32_t scene_ea,
      * as a player would. */
     if (auto_start) {
         static uint32_t waiting_scene = 0, waited = 0, pressed_scene = 0;
-        const bool parked = now.mode == 2 && now.state == 2 && now.countdown == 30 &&
+        /* The RESULT screen after a death (mode 0, coming from mode 2) waits on the same card. */
+        const bool parked = (now.mode == 2 || (now.mode == 0 && now.prior_mode == 2)) &&
+                            now.state == 2 && now.countdown == 30 &&
                             now.loading == 0 && now.gate_1308 == 0 && now.gate_1324 == 0;
+        if (now.state != 2) pressed_scene = 0;      /* the next run may use the same scene object */
         if (!parked) { waiting_scene = 0; waited = 0; }
         else if (pressed_scene != scene_ea) {
             if (waiting_scene != scene_ea) { waiting_scene = scene_ea; waited = 0; }
             if (++waited >= 60) {
                 pressed_scene = scene_ea;
-                fprintf(stderr, "[TJ-AUTO-START] Survival START card idle; pressing START\n");
+                fprintf(stderr, "[TJ-AUTO-START] START card idle (mode %u); pressing START\n", now.mode);
                 cellPadDebugPulse(0x0008u /* CELL_PAD_CTRL_START */, 150u);
             }
         }

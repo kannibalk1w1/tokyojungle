@@ -7,8 +7,8 @@ The game has 21 DLC slots. Each is one licence file, USRDIR/data/dlc/dlcXXXX.eda
 that unlocks an animal or costume. A .rap belongs to a .pkg by its name (the
 content ID, or the same name as the package). Nothing is unlocked without its
 package and licence. European (NPEA00275) and North American (NPUA80523)
-packages hold the same slot files; sumeriangod/TokyoJungleRecomp reports a North
-American one working in the European game. Keys are never printed or stored.
+packages hold the same slot files: North American ones work in the European game.
+Keys are never printed or stored.
 """
 import argparse
 import os
