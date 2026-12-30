@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -140,7 +141,7 @@ def edat_tool(directory):
     driver = directory / "edat_driver.c"
     driver.write_text('#include <stdio.h>\nint edat_decrypt_file(const char*,const char*);\nint main(int n,char**v){return n==3 && edat_decrypt_file(v[1],v[2])==0 ? 0:1;}\n')
     exe = directory / "edat_driver"
-    subprocess.run([*os.environ.get("CC", "cc").split(), "-O2", str(driver), str(ROOT/"ps3recomp-upstream/libs/filesystem/edat.c"), "-o", str(exe)],
+    subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-O2", str(driver), str(ROOT/"ps3recomp-upstream/libs/filesystem/edat.c"), "-o", str(exe)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     return exe
 
