@@ -252,6 +252,11 @@ void achievements_casual(const char* why)
 void achievements_start()
 {
     rl_ach_set_info("tokyojungle-linux", TJ_VERSION);
+    /* Their site knows a game's own list only from the game. They turn gamerscore into 5/10/25/50 points: gold 50, silver 25,
+     * bronze 10. World Debut needs PSN, so nobody could finish a list with it. Before rl_ach_init, so it goes out once. */
+    for (const tj_trophy& t : tj_trophies())
+        if (t.id != 10 && t.grade != 1)
+            rl_ach_native_define((uint32_t)t.id, t.name.c_str(), t.detail.c_str(), t.grade == 2 ? 100 : t.grade == 3 ? 50 : 20);
     const bool on = rl_ach_init("ps3", nullptr, nullptr) != 0;
     if (on) fprintf(stderr, "[TJ-TROPHY] connected to RecompLauncher\n");
     if (getenv("TJ_RNG_SEED") || getenv("TJ_POKE_CMD")) achievements_casual("debug");
