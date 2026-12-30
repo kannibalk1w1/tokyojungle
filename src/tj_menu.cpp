@@ -17,6 +17,7 @@
 #include "recomp_bridge.h"
 #include "tj_menu_font.h"
 #include "tj_trophies.h"
+#include "tj_gpu_clock.h"
 #ifdef TJ_RECOMP_ACHIEVEMENTS
 #include <rl_achievements.h>
 #endif
@@ -61,23 +62,24 @@ struct item {
 
 #define COUNT(a) (int)(sizeof(a) / sizeof *(a))
 const choice off_on[]   = { { "Off", 0 }, { "On", 1 } };
-const choice profiles[] = { { "Quality", 0 }, { "Balanced", 0 }, { "Performance", 0 }, { "Custom", 0 } };
+const choice profiles[] = { { "Quality", 0 }, { "Balanced", 0 }, { "Performance", 0 }, { "Battery saver", 0 }, { "Custom", 0 } };
 const choice scales[]   = { { "1x (720p)", 1 }, { "2x (1440p)", 2 }, { "3x (2160p)", 3 }, { "4x (2880p)", 4 } };
-const choice rates[]    = { { "30 fps", 30 }, { "60 fps", 60 } };
+const choice rates[]    = { { "Locked 30 fps", 30 }, { "60 fps", 60 } };
 const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 } };
 
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
 #define PICK(label, help, type, ea, list) { label, help, type, ea, list, COUNT(list), {0}, 0, 0 }
 
-enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_COUNTER };
+enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_COUNTER, G_CLOCK };
 item graphics[] = {
-    PICK("Profile", "Quality 3x/30, Balanced 2x/30, Performance 1x/60", HOST, 0, profiles),
+    PICK("Profile", "3x/30, 2x/30, 1x/60 or, to save battery, 1x/30", HOST, 0, profiles),
     PICK("Render scale", "Higher is sharper and slower", HOST, 0, scales),
-    PICK("Frame rate", "60 needs a scale the machine can hold", HOST, 0, rates),
+    PICK("Frame rate", "30 is steady and saves battery; 60 is smoother", HOST, 0, rates),
     PICK("Smooth edges (FXAA)", "Best at 1x; higher scales do without", HOST, 0, off_on),
     PICK("Sharper upscaling (FSR)", "For a 1080p or larger screen; costs about 8 fps on a Deck", HOST, 0, off_on),
     PICK("Fill the screen", "On a screen that is not 16:9: shows more of the city", HOST, 0, off_on),
     PICK("Show frame rate", "", HOST, 0, off_on),
+    PICK("Full speed in busy scenes", "Raises the graphics clock when needed; uses more battery", HOST, 0, off_on),    /* a Deck only */
 };
 item cheats[] = {
     { "Full life", "Life is topped up every frame", FILL, 0x108, off_on, 2, {0}, 0, 0 },
@@ -369,28 +371,29 @@ void send_graphics()
 void profile_from_parts()
 {
     const int s = graphics[G_SCALE].sel, r = graphics[G_RATE].sel, a = graphics[G_FXAA].sel;
-    graphics[G_PROFILE].sel = s == 2 && !r && !a ? 0 : s == 1 && !r && !a ? 1 : !s && r && a ? 2 : 3;
+    graphics[G_PROFILE].sel = s == 2 && !r && !a ? 0 : s == 1 && !r && !a ? 1 : !s && r && a ? 2 : !s && !r && a ? 3 : 4;
 }
 void change(int by)
 {
     if (s_page == TROPHIES) return;
     item& it = pages[s_page].items[s_row];
     const bool profile = s_page == 0 && s_row == G_PROFILE;
-    const int n = profile ? 3 : it.count;       /* Custom is only ever shown */
+    const int n = profile ? 4 : it.count;       /* Custom is only ever shown */
     it.sel = it.sel >= n ? (by > 0 ? 0 : n - 1) : (it.sel + by + n) % n;
     if (it.type != HOST && it.sel) { s_cheated = true; achievements_casual("cheats"); }
     if (s_page || it.type != HOST) return;
     if (profile) {
-        graphics[G_SCALE].sel = 2 - it.sel; graphics[G_RATE].sel = it.sel == 2; graphics[G_FXAA].sel = it.sel == 2;
+        graphics[G_SCALE].sel = it.sel < 2 ? 2 - it.sel : 0; graphics[G_RATE].sel = it.sel == 2; graphics[G_FXAA].sel = it.sel >= 2;
     } else if (s_row == G_FSR) { rsx_vkb_request_fsr(it.sel); return; }
     else if (s_row == G_WIDE) { rsx_vkb_request_wide(it.sel); return; }
+    else if (s_row == G_CLOCK) { tj_gpu_clock_set(it.sel); return; }
     else if (s_row == G_COUNTER) return;
     profile_from_parts();
     send_graphics();
 }
 
 /* ---- saved settings ------------------------------------------------------ */
-int s_launch[3], s_saved[6];        /* scale, rate, FXAA as launched; the same, the counter, FSR and fill as saved */
+int s_launch[3], s_saved[7];        /* scale, rate, FXAA as launched; the same, the counter, FSR, fill and clock as saved */
 std::string settings_path()
 {
     if (const char* p = getenv("TJ_MENU_FILE")) return p;
@@ -401,21 +404,22 @@ std::string settings_path()
     const size_t cut = s.rfind('/');
     return (cut == std::string::npos ? std::string(".") : s.substr(0, cut)) + "/menu-settings.txt";
 }
-void current(int out[6])
+void current(int out[7])
 {
     out[0] = graphics[G_SCALE].sel; out[1] = graphics[G_RATE].sel;
     out[2] = graphics[G_FXAA].sel;  out[3] = graphics[G_COUNTER].sel;
     out[4] = graphics[G_FSR].sel;     out[5] = graphics[G_WIDE].sel;
+    out[6] = graphics[G_CLOCK].sel;
 }
 void save_settings()
 {
-    int v[6]; current(v);
+    int v[7]; current(v);
     if (!memcmp(v, s_saved, sizeof v)) return;
     const std::string path = settings_path(), temp = path + ".tmp";
     FILE* f = path.empty() ? nullptr : fopen(temp.c_str(), "w");
     if (!f) return;
-    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\n",
-                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5]) > 0;
+    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\n",
+                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6]) > 0;
     if (fclose(f) || !ok || rename(temp.c_str(), path.c_str())) remove(temp.c_str());
     else memcpy(s_saved, v, sizeof v);
 }
@@ -424,12 +428,14 @@ void load_settings()
 {
     FILE* f = fopen(settings_path().c_str(), "r");
     if (!f) return;
-    int l[3], scale, rate, fxaa, counter, fsr = graphics[G_FSR].sel, fill = graphics[G_WIDE].sel;    /* the last two: not in files from before 0.1.2 */
-    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d",
-                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill);
+    int l[3], scale, rate, fxaa, counter, fsr = graphics[G_FSR].sel, fill = graphics[G_WIDE].sel,    /* not in files from before 0.1.2 */
+        clock = graphics[G_CLOCK].sel;                                                                                    /* 0.1.6 */
+    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d",
+                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock);
     fclose(f);
     if (n < 7 || scale < 1 || scale > 4) return;
     graphics[G_COUNTER].sel = counter != 0;
+    graphics[G_CLOCK].sel = clock != 0;
     graphics[G_FSR].sel = fsr != 0;
     setenv("PS3RECOMP_VK_FSR", fsr ? "1" : "0", 1);
     graphics[G_WIDE].sel = fill != 0;
@@ -575,6 +581,8 @@ void tj_menu_guest_frame(uint32_t mode)
         }
 }
 
+int tj_gpu_clock_target() { return (int)rates[graphics[G_RATE].sel].value; }
+
 /* A mod changes how the game plays (tj_mods.cpp). */
 void tj_menu_scores_off(void) { s_cheated = s_modded = true; }
 
@@ -594,10 +602,15 @@ void tj_menu_init(void)
     graphics[G_FSR].sel = fsr && !strcmp(fsr, "1");
     const char* wide = getenv("PS3RECOMP_VK_WIDE");
     graphics[G_WIDE].sel = wide && !strcmp(wide, "1");
+    const char* clock = getenv("TJ_GPU_CLOCK");
+    graphics[G_CLOCK].sel = clock && !strcmp(clock, "1");
+    if (!tj_gpu_clock_supported()) pages[0].count = G_CLOCK;       /* its row is the last */
     s_launch[0] = graphics[G_SCALE].sel; s_launch[1] = graphics[G_RATE].sel; s_launch[2] = graphics[G_FXAA].sel;
     load_settings();
     current(s_saved);
     profile_from_parts();
+    const std::string settings = settings_path();
+    if (!settings.empty()) tj_gpu_clock_start((settings + ".clock-is-up").c_str(), graphics[G_CLOCK].sel != 0);
     pages[TROPHIES].count = (int)tj_trophies().size();
     achievements_start();
     sceNpTrophySetHostUnlockHook(on_unlock);

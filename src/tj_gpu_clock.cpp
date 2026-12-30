@@ -1,0 +1,179 @@
+/* Steam Deck: full graphics clock while a scene needs it.
+ *
+ * Left alone, the Deck keeps the graphics chip at 1040 of its 1600 MHz in this game, also when the frame
+ * rate drops: the load comes in short bursts, which its clock control does not see as busy. In crowded
+ * Survival scenes that is 50 fps instead of 60. So: ask for 1600 MHz when frames come late in a scene
+ * with much to draw, and give the clock back once there is clearly less to draw.
+ *
+ * The clock is set with Valve's own helper, the one behind "Manual GPU Clock Control" in Steam's menu.
+ * A clock set there (or by run.sh's TJ_DECK_GPU_PIN) is never touched. A small guard process does the
+ * setting and restores the clock when the game ends in any way; if even the guard was killed, a marker
+ * file tells the next start to do it. */
+#include "tj_gpu_clock.h"
+#include <atomic>
+static std::atomic<int> s_on;
+#ifdef __linux__
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <glob.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <string>
+#include <time.h>
+#include <unistd.h>
+#include "rsx_vk_bridge.h"
+
+namespace {
+const char* const HELPER = "/usr/bin/steamos-polkit-helpers/steamos-priv-write";
+std::string s_gpu, s_mark;
+int s_pipe = -1;
+
+/* $1 helper, $2 device folder, $3 marker. Reads "up" and "auto"; the end of input is the end of the game. */
+const char GUARD[] = R"sh(
+for f in /proc/$$/fd/*; do n=${f##*/}; [ "$n" -gt 2 ] && eval "exec $n>&-"; done 2>/dev/null
+trap '' INT TERM HUP PIPE
+L="$2/power_dpm_force_performance_level"; V="$2/pp_od_clk_voltage"
+w() { "$1" "$2" "$3" >/dev/null 2>&1 </dev/null; }
+range() { sed -n '/^OD_SCLK/,/^OD_RANGE/s/^[01]:[^0-9]*\([0-9]*\).*/\1/p' "$V" | tr '\n' ' '; }
+down() {
+  [ -e "$3" ] || return 0
+  if [ "$(cat "$L")" = manual ] && [ "$(range)" = "1600 1600 " ]; then w "$1" "$V" r; w "$1" "$V" c; w "$1" "$L" auto; fi
+  rm -f "$3"
+}
+up() {
+  [ "$(cat "$L")" = auto ] || return 0
+  : > "$3" || return 0
+  w "$1" "$L" manual && w "$1" "$V" "s 0 1600" && w "$1" "$V" "s 1 1600" && w "$1" "$V" c && return 0
+  w "$1" "$V" r; w "$1" "$V" c; w "$1" "$L" auto; rm -f "$3"
+}
+down "$@"
+while read -r c; do case $c in up) up "$@" ;; auto) down "$@" ;; esac; done
+down "$@"
+)sh";
+
+bool start_guard()
+{
+    int p[2];
+    if (pipe2(p, O_CLOEXEC)) return false;
+    std::string env_path = "PATH=/usr/bin:/bin";
+    char* env[] = { env_path.data(), nullptr };         /* without Steam's overlay and our own SDL */
+    const char* argv[] = { "bash", "-c", GUARD, "tj-gpu-clock", HELPER, s_gpu.c_str(), s_mark.c_str(), nullptr };
+    posix_spawn_file_actions_t files; posix_spawn_file_actions_init(&files);
+    posix_spawn_file_actions_adddup2(&files, p[0], 0);
+    posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawnattr_t attr; posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);     /* not in the game's group: a signal to that misses it */
+    posix_spawnattr_setpgroup(&attr, 0);
+    pid_t pid;
+    const int bad = posix_spawn(&pid, "/bin/bash", &files, &attr, const_cast<char**>(argv), env);
+    posix_spawn_file_actions_destroy(&files); posix_spawnattr_destroy(&attr);
+    close(p[0]);
+    if (bad) { close(p[1]); return false; }
+    s_pipe = p[1];
+    return true;
+}
+void tell(const char* word)
+{
+    if (write(s_pipe, word, strlen(word)) < 0) { close(s_pipe); s_pipe = -1; }
+}
+
+/* When to ask for the clock, called every half second with the draws a frame and the frame rate as a share of
+ * the wanted one (at most 1). Separate from the thread so that a test can drive it. */
+struct governor {
+    bool up = false;
+    float share = 1;                    /* the frame rate's share, over the last seconds */
+    float before = 1, at = 0;           /* that share, and the draws a frame, when the clock was raised */
+    int held = 0, light = 0, quiet = 16;/* half seconds: since it was raised, with clearly less to draw, until then */
+    int late = 0;                       /* half seconds with frames coming late */
+    int since = 1000;                   /* ... and since it was given back */
+    float vain = 0; int vain_for = 0;   /* it did not help with this many draws: not again for a while */
+
+    bool step(bool on, float load, float now)       /* true: `up` changed */
+    {
+        share += ((now > 0.87f ? now : 0.87f) - share) * 0.25f;     /* limited, so that a single hitch does not count */
+        if (vain_for) vain_for--;
+        if (since < 1000) since++;
+        if (up) {
+            held++;
+            light = load < at * 0.8f ? light + 1 : 0;
+            /* After 6 s: slow for another reason, such as the processor? */
+            const bool help = share >= 0.965f || share >= before + 0.018f;
+            if (held == 12 && !help) { vain = load; vain_for = 120; }
+            else if (on && light < quiet) return false;
+            up = false; since = 0; share = 1;
+            return true;
+        }
+        if (load < TJ_GPU_CLOCK_DRAWS) share = 1;
+        late = share < 0.965f ? late + 1 : 0;
+        if (!on || late < 5 || (vain_for && load < vain * 1.2f)) return false;
+        quiet = since < 60 ? (quiet < 120 ? quiet * 2 : 120) : 16;      /* needed again soon: keep it for longer */
+        before = share; at = load; held = light = late = 0; up = true;
+        return true;
+    }
+};
+
+void* watch(void*)
+{
+    pthread_setname_np(pthread_self(), "tj-gpu-clock");
+    sigset_t s; sigemptyset(&s); sigaddset(&s, SIGPIPE); pthread_sigmask(SIG_BLOCK, &s, nullptr);
+    const bool talk = getenv("TJ_VKB_PERF") != nullptr;
+    governor g;
+    for (int said = 1; s_pipe >= 0; said++) {
+        float load = 0;                                 /* draws a frame, over half a second */
+        for (int i = 0; i < 5; i++) {
+            const timespec tenth = { 0, 100000000 }; nanosleep(&tenth, nullptr);
+            load += (float)rsx_vkb_guest_draws() / 5;
+        }
+        const float fps = rsx_vkb_fps(), target = (float)tj_gpu_clock_target();
+        const bool changed = g.step(s_on, load, fps < target ? fps / target : 1.0f);
+        if (changed) tell(g.up ? "up\n" : "auto\n");
+        if (talk && (changed || said % 10 == 0))
+            fprintf(stderr, "[TJ-CLOCK] %s%s: %.0f draws, %.1f fps%s\n", changed ? "now " : "", g.up ? "full" : "automatic", load, fps,
+                    changed && !g.up && g.vain_for == 120 ? " (did not help)" : "");
+    }
+    return nullptr;
+}
+}
+
+bool tj_gpu_clock_supported()
+{
+    static const bool ok = [] {
+        char vendor[32] = "";
+        if (FILE* f = fopen("/sys/class/dmi/id/board_vendor", "r")) { if (!fgets(vendor, sizeof vendor, f)) *vendor = 0; fclose(f); }
+        if (strncmp(vendor, "Valve", 5) || access(HELPER, X_OK) || access("/bin/bash", X_OK)) return false;
+        glob_t g; bool found = false;
+        if (!glob("/sys/class/drm/card*/device/pp_od_clk_voltage", 0, nullptr, &g)) {
+            for (size_t i = 0; i < g.gl_pathc && !found; i++) {
+                /* The Deck's range ends at 1600 MHz; leave any other chip alone. */
+                char line[96]; bool sclk = false;
+                if (FILE* f = fopen(g.gl_pathv[i], "r")) {
+                    while (fgets(line, sizeof line, f)) if (!strncmp(line, "SCLK:", 5) && strstr(line, "1600M")) sclk = true;
+                    fclose(f);
+                }
+                if (sclk) { s_gpu = g.gl_pathv[i]; s_gpu.resize(s_gpu.rfind('/')); found = true; }
+            }
+            globfree(&g);
+        }
+        return found;
+    }();
+    return ok;
+}
+
+void tj_gpu_clock_start(const char* marker, bool on)
+{
+    s_on = on;
+    if (!marker || !*marker || !tj_gpu_clock_supported() || s_pipe >= 0) return;
+    s_mark = marker;
+    if (!start_guard()) return;
+    pthread_t t;
+    if (!pthread_create(&t, nullptr, watch, nullptr)) pthread_detach(t);
+}
+#else
+bool tj_gpu_clock_supported() { return false; }
+void tj_gpu_clock_start(const char*, bool) {}
+#endif
+void tj_gpu_clock_set(bool on) { s_on = on; }
