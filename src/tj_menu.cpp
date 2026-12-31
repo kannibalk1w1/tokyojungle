@@ -33,6 +33,7 @@
 
 extern "C" void cellPadSetHostMenu(int (*menu)(unsigned buttons, int key));
 extern "C" void cellPadSetRumbleStrength(int percent, int sample);
+extern "C" void cellPadSetRemap(const unsigned short* from);
 extern "C" void cellGcmSetHostFrameRate(int fps);
 extern "C" unsigned cellSaveDataHostReadCount(void);
 #ifndef TJ_VERSION
@@ -116,6 +117,21 @@ item graphics[] = {
     PICK("Show frame rate", "", HOST, 0, off_on),
     PICK("Full speed in busy scenes", "Raises the graphics clock when needed; uses more battery", HOST, 0, off_on),    /* a Deck only */
 };
+/* What the game calls its actions (its Controls page) and the buttons they are on; only in play, menus keep theirs. */
+const choice pads_ps3[]  = { { "Cross", 14 }, { "Circle", 13 }, { "Square", 15 }, { "Triangle", 12 }, { "L1", 10 }, { "R1", 11 }, { "L2", 8 }, { "R2", 9 }, { "L3", 1 }, { "R3", 2 } };
+const choice pads_deck[] = { { "A", 14 }, { "B", 13 }, { "X", 15 }, { "Y", 12 }, { "LB", 10 }, { "RB", 11 }, { "LT", 8 }, { "RT", 9 }, { "L3", 1 }, { "R3", 2 } };
+const choice layouts[]   = { { "Original", 0 }, { "Your own", 1 } };
+item buttons[] = {
+    PICK("Layout", "Left or Right: back to the original", HOST, 0, layouts),
+    PICK("Jump", "A button that is taken swaps with this one", HOST, 0, pads_ps3),
+    PICK("Attack", "A button that is taken swaps with this one", HOST, 0, pads_ps3),
+    PICK("Clean kill", "A button that is taken swaps with this one", HOST, 0, pads_ps3),
+    PICK("Actions, carry", "A button that is taken swaps with this one", HOST, 0, pads_ps3),
+    PICK("Creep", "A button that is taken swaps with this one", HOST, 0, pads_ps3),
+    PICK("Instruct the group", "A button that is taken swaps with this one", HOST, 0, pads_ps3),
+    PICK("Roar", "A button that is taken swaps with this one", HOST, 0, pads_ps3),
+};
+const int usual[] = { 0, 0, 2, 5, 1, 4, 3, 9 };      /* rows of pads_ps3 */
 item cheats[] = {
     { "Full life", "Life is topped up every frame", FILL, 0x108, off_on, 2, {0}, 0, 0 },
     { "Never hungry", "Hunger is topped up every frame", FILL, 0x188, off_on, 2, {0}, 0, 0 },
@@ -140,11 +156,12 @@ item developer[] = {
 struct page { const char* title; item* items; int count; };
 page pages[] = {
     { "Settings", graphics, COUNT(graphics) },
+    { "Buttons", buttons, COUNT(buttons) },
     { "Cheats", cheats, COUNT(cheats) },
     { "Developer", developer, COUNT(developer) },
     { "Trophies", nullptr, 0 },          /* rows come from the game's trophy pack */
 };
-enum { TROPHIES = 3 };
+enum { BUTTONS = 1, CHEATS, DEVELOPER, TROPHIES };
 
 const uint32_t PLAYER = 0x3D0920;     /* pointer to player one's animal */
 
@@ -226,7 +243,7 @@ void draw_menu(const char* answer = nullptr)
         x += w + 36;
     }
     const page& p = pages[s_page];
-    const int shown = s_page == 1 || s_page == 2 ? rows - 1 : rows;     /* the line about scores is the last there */
+    const int shown = s_page == CHEATS || s_page == DEVELOPER ? rows - 1 : rows;     /* the line about scores is the last there */
     const int first = s_row >= shown ? s_row - shown + 1 : 0;
     for (int i = first; i < p.count && i < first + shown; i++) {
         const int y = 60 + (i - first) * row;
@@ -249,7 +266,7 @@ void draw_menu(const char* answer = nullptr)
         const tj_trophy& t = tj_trophies()[s_row];
         c.text(20, f, t.hidden && !sceNpTrophyHostUnlockTime(t.id) ? "" : t.detail.c_str(), INK);
     }
-    if (s_page == 1 || s_page == 2)
+    if (s_page == CHEATS || s_page == DEVELOPER)
         c.text(20, 60 + (rows - 1) * row + 4, s_modded ? "Scores do not count with the mods you use now"
                                                   : s_cheated ? "New scores do not count until you restart the game"
                                                   : "Scores do not count once one of these was used", s_cheated ? HOT : DIM);
@@ -436,10 +453,41 @@ void send_hud()
 {
     rsx_vkb_request_hud(graphics[G_HUD].sel, (int)hudsizes[graphics[G_HUDSIZE].sel].value);
 }
+bool own_layout() { for (int i = 1; i < COUNT(buttons); i++) if (buttons[i].sel != usual[i]) return true; return false; }
+void set_layout(int packed)            /* four bits a row; -1: the original */
+{
+    int used = 0;
+    for (int i = 1; i < COUNT(buttons); i++) if (packed >= 0) used |= 1 << (packed >> 4 * (i - 1) & 15);
+    const bool ok = packed >= 0 && used < 1 << COUNT(pads_ps3) && __builtin_popcount((unsigned)used) == COUNT(buttons) - 1;
+    for (int i = 1; i < COUNT(buttons); i++) buttons[i].sel = ok ? packed >> 4 * (i - 1) & 15 : usual[i];
+    buttons[0].sel = own_layout();
+}
+int get_layout() { int v = 0; for (int i = 1; i < COUNT(buttons); i++) v |= buttons[i].sel << 4 * (i - 1); return v; }
+void send_layout(bool playing)
+{
+    unsigned short from[16];
+    if (!playing || !own_layout()) { cellPadSetRemap(nullptr); return; }
+    for (int i = 0; i < 16; i++) from[i] = (unsigned short)(1u << i);
+    for (const choice& b : pads_ps3) from[(int)b.value] = 0;     /* a button without an action does nothing */
+    for (int i = 1; i < COUNT(buttons); i++) from[(int)pads_ps3[usual[i]].value] = (unsigned short)(1u << (int)pads_ps3[buttons[i].sel].value);
+    cellPadSetRemap(from);
+}
+
+int s_before[COUNT(buttons)], s_before_row;     /* the layout as the row was entered; 0: not taken */
 void change(int by)
 {
     if (s_page == TROPHIES) return;
     item& it = pages[s_page].items[s_row];
+    if (s_page == BUTTONS) {
+        if (!s_row) { set_layout(-1); s_before_row = 0; return; }
+        /* Swaps with the button it stops at, not with those on the way there. */
+        const int now = (it.sel + by + it.count) % it.count;
+        if (s_before_row != s_row) { s_before_row = s_row; for (int i = 1; i < COUNT(buttons); i++) s_before[i] = buttons[i].sel; }
+        for (int i = 1; i < COUNT(buttons); i++) buttons[i].sel = i != s_row && s_before[i] == now ? s_before[s_row] : s_before[i];
+        it.sel = now;
+        buttons[0].sel = own_layout();
+        return;
+    }
     const bool profile = s_page == 0 && s_row == G_PROFILE;
     const int n = profile ? 4 : it.count;       /* Custom is only ever shown */
     if (it.type == DO || it.type == PHOTO) { it.sel = (it.sel + by + n) % n; return; }
@@ -472,7 +520,7 @@ bool do_it()
 }
 
 /* ---- saved settings ------------------------------------------------------ */
-int s_launch[3], s_saved[13];       /* scale, rate, FXAA as launched; the same, the counter, FSR, fill, clock, HUD, rumble, logos and showing the HUD as saved */
+int s_launch[3], s_saved[14];       /* scale, rate, FXAA as launched; the same, the counter, FSR, fill, clock, HUD, rumble, logos and showing the HUD as saved */
 std::string settings_path()
 {
     if (const char* p = getenv("TJ_MENU_FILE")) return p;
@@ -483,7 +531,7 @@ std::string settings_path()
     const size_t cut = s.rfind('/');
     return (cut == std::string::npos ? std::string(".") : s.substr(0, cut)) + "/menu-settings.txt";
 }
-void current(int out[13])
+void current(int out[14])
 {
     out[0] = graphics[G_SCALE].sel; out[1] = graphics[G_RATE].sel;
     out[2] = graphics[G_FXAA].sel;  out[3] = graphics[G_COUNTER].sel;
@@ -491,17 +539,17 @@ void current(int out[13])
     out[6] = graphics[G_CLOCK].sel;
     out[7] = graphics[G_HUD].sel;     out[8] = graphics[G_HUDSIZE].sel;
     out[9] = graphics[G_RUMBLE].sel;  out[10] = graphics[G_INTRO].sel;  out[11] = graphics[G_HUDSHOW].sel;
-    out[12] = graphics[G_BLUR].sel;
+    out[12] = graphics[G_BLUR].sel;  out[13] = get_layout();
 }
 void save_settings()
 {
-    int v[13]; current(v);
+    int v[14]; current(v);
     if (!memcmp(v, s_saved, sizeof v)) return;
     const std::string path = settings_path(), temp = path + ".tmp";
     FILE* f = path.empty() ? nullptr : fopen(temp.c_str(), "w");
     if (!f) return;
-    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\nhud %d %d\nrumble %d\nskiplogos %d\nhudshow %d\nblur %d\n",
-                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12]) > 0;
+    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\nhud %d %d\nrumble %d\nskiplogos %d\nhudshow %d\nblur %d\nbuttons %d\n",
+                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13]) > 0;
     if (fclose(f) || !ok || rename(temp.c_str(), path.c_str())) remove(temp.c_str());
     else memcpy(s_saved, v, sizeof v);
 }
@@ -513,14 +561,15 @@ void load_settings()
     int l[3], scale, rate, fxaa, counter, fsr = graphics[G_FSR].sel, fill = graphics[G_WIDE].sel,    /* not in files from before 0.1.2 */
         hud = 0, hudsize = 0,    /* 0.1.8 */
         rumble = graphics[G_RUMBLE].sel,    /* 0.1.9 */
-        logos = graphics[G_INTRO].sel, show = graphics[G_HUDSHOW].sel, blur = graphics[G_BLUR].sel,
+        logos = graphics[G_INTRO].sel, show = graphics[G_HUDSHOW].sel, blur = graphics[G_BLUR].sel, layout = -1,
         clock = graphics[G_CLOCK].sel;                                                                                    /* 0.1.6 */
-    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d hud %d %d rumble %d skiplogos %d hudshow %d blur %d",
-                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock, &hud, &hudsize, &rumble, &logos, &show, &blur);
+    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d hud %d %d rumble %d skiplogos %d hudshow %d blur %d buttons %d",
+                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock, &hud, &hudsize, &rumble, &logos, &show, &blur, &layout);
     fclose(f);
     if (n < 7 || scale < 1 || scale > 4) return;
     graphics[G_COUNTER].sel = counter != 0;
     graphics[G_CLOCK].sel = clock != 0;
+    if (n >= 17) set_layout(layout);
     if (n >= 16) graphics[G_BLUR].sel = blur != 0;
     if (n >= 15 && show >= 0 && show < COUNT(hudshows)) graphics[G_HUDSHOW].sel = show;
     if (n >= 14) graphics[G_INTRO].sel = logos != 0;
@@ -577,6 +626,7 @@ int on_poll(unsigned b, int key)
         if (hit & dirs) repeat = t + 400;
         else if (dirs && t >= repeat) { act |= dirs; repeat = t + 120; }
         const page& p = pages[s_page];
+        if (act & (UP | DOWN)) s_before_row = 0;
         if (p.count && (act & UP))   s_row = (s_row + p.count - 1) % p.count;
         if (p.count && (act & DOWN)) s_row = (s_row + 1) % p.count;
         if (act & LEFT) change(-1);
@@ -714,6 +764,7 @@ void tj_menu_guest_frame(uint32_t mode)
     hud_frame(mode);
     tj_cheats_frame(mode);
     tj_photo_update(mode);
+    send_layout(mode == 2 && !vm_read32(0xA6ED20) && !s_open);
     /* Screens that lay 3D out to fit flat pictures stay 16:9: the animal choice
      * (mode 0) and the pause screens (map, Dress Up). */
     rsx_vkb_hold_shape(mode == 0 || vm_read32(0xBB2164) == 3);
@@ -777,6 +828,9 @@ void tj_menu_init(void)
     const char* rumble = getenv("PS3RECOMP_PAD_RUMBLE");
     graphics[G_RUMBLE].sel = 1;
     for (int i = 0; rumble && i < COUNT(rumbles); i++) if (atoi(rumble) == (int)rumbles[i].value) graphics[G_RUMBLE].sel = i;
+    const char* prompts = getenv("TJ_PROMPTS");
+    if (prompts && !strcmp(prompts, "deck")) for (int i = 1; i < COUNT(buttons); i++) buttons[i].choices = pads_deck;
+    set_layout(-1);
     const char* blur = getenv("TJ_BLUR");
     graphics[G_BLUR].sel = !blur || strcmp(blur, "0");
     const char* logos = getenv("TJ_SKIP_LOGOS");
