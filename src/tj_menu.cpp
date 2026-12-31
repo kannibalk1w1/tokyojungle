@@ -74,7 +74,7 @@ const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 }
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
 #define PICK(label, help, type, ea, list) { label, help, type, ea, list, COUNT(list), {0}, 0, 0 }
 
-enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUD, G_HUDSIZE, G_RUMBLE, G_COUNTER, G_CLOCK };
+enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUD, G_HUDSIZE, G_RUMBLE, G_INTRO, G_COUNTER, G_CLOCK };
 item graphics[] = {
     PICK("Profile", "3x/30, 2x/30, 1x/60 or, to save battery, 1x/30", HOST, 0, profiles),
     PICK("Render scale", "Higher is sharper and slower", HOST, 0, scales),
@@ -85,6 +85,7 @@ item graphics[] = {
     PICK("HUD position", "Bars, time line and minimap, in play", HOST, 0, huds),
     PICK("HUD size", "Of the bars, time line and minimap", HOST, 0, hudsizes),
     PICK("Rumble", "Strong uses both motors, and longer", HOST, 0, rumbles),
+    PICK("Skip the logos", "Start at the title screen, 50 seconds sooner", HOST, 0, off_on),
     PICK("Show frame rate", "", HOST, 0, off_on),
     PICK("Full speed in busy scenes", "Raises the graphics clock when needed; uses more battery", HOST, 0, off_on),    /* a Deck only */
 };
@@ -405,13 +406,13 @@ void change(int by)
     else if (s_row == G_HUD || s_row == G_HUDSIZE) { send_hud(); return; }
     else if (s_row == G_RUMBLE) { cellPadSetRumbleStrength((int)rumbles[it.sel].value, 1); return; }
     else if (s_row == G_CLOCK) { tj_gpu_clock_set(it.sel); return; }
-    else if (s_row == G_COUNTER) return;
+    else if (s_row == G_COUNTER || s_row == G_INTRO) return;
     profile_from_parts();
     send_graphics();
 }
 
 /* ---- saved settings ------------------------------------------------------ */
-int s_launch[3], s_saved[10];       /* scale, rate, FXAA as launched; the same, the counter, FSR, fill, clock, HUD and rumble as saved */
+int s_launch[3], s_saved[11];       /* scale, rate, FXAA as launched; the same, the counter, FSR, fill, clock, HUD, rumble and logos as saved */
 std::string settings_path()
 {
     if (const char* p = getenv("TJ_MENU_FILE")) return p;
@@ -422,24 +423,24 @@ std::string settings_path()
     const size_t cut = s.rfind('/');
     return (cut == std::string::npos ? std::string(".") : s.substr(0, cut)) + "/menu-settings.txt";
 }
-void current(int out[10])
+void current(int out[11])
 {
     out[0] = graphics[G_SCALE].sel; out[1] = graphics[G_RATE].sel;
     out[2] = graphics[G_FXAA].sel;  out[3] = graphics[G_COUNTER].sel;
     out[4] = graphics[G_FSR].sel;     out[5] = graphics[G_WIDE].sel;
     out[6] = graphics[G_CLOCK].sel;
     out[7] = graphics[G_HUD].sel;     out[8] = graphics[G_HUDSIZE].sel;
-    out[9] = graphics[G_RUMBLE].sel;
+    out[9] = graphics[G_RUMBLE].sel;  out[10] = graphics[G_INTRO].sel;
 }
 void save_settings()
 {
-    int v[10]; current(v);
+    int v[11]; current(v);
     if (!memcmp(v, s_saved, sizeof v)) return;
     const std::string path = settings_path(), temp = path + ".tmp";
     FILE* f = path.empty() ? nullptr : fopen(temp.c_str(), "w");
     if (!f) return;
-    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\nhud %d %d\nrumble %d\n",
-                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]) > 0;
+    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\nhud %d %d\nrumble %d\nskiplogos %d\n",
+                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]) > 0;
     if (fclose(f) || !ok || rename(temp.c_str(), path.c_str())) remove(temp.c_str());
     else memcpy(s_saved, v, sizeof v);
 }
@@ -451,13 +452,15 @@ void load_settings()
     int l[3], scale, rate, fxaa, counter, fsr = graphics[G_FSR].sel, fill = graphics[G_WIDE].sel,    /* not in files from before 0.1.2 */
         hud = 0, hudsize = 0,    /* 0.1.8 */
         rumble = graphics[G_RUMBLE].sel,    /* 0.1.9 */
+        logos = graphics[G_INTRO].sel,
         clock = graphics[G_CLOCK].sel;                                                                                    /* 0.1.6 */
-    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d hud %d %d rumble %d",
-                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock, &hud, &hudsize, &rumble);
+    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d hud %d %d rumble %d skiplogos %d",
+                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock, &hud, &hudsize, &rumble, &logos);
     fclose(f);
     if (n < 7 || scale < 1 || scale > 4) return;
     graphics[G_COUNTER].sel = counter != 0;
     graphics[G_CLOCK].sel = clock != 0;
+    if (n >= 14) graphics[G_INTRO].sel = logos != 0;
     if (n >= 13 && rumble >= 0 && rumble < COUNT(rumbles)) graphics[G_RUMBLE].sel = rumble;
     if (n >= 12) {
         graphics[G_HUD].sel = hud != 0;
@@ -625,6 +628,8 @@ void tj_menu_guest_frame(uint32_t mode)
 
 int tj_gpu_clock_target() { return (int)rates[graphics[G_RATE].sel].value; }
 
+bool tj_menu_skip_intro() { return graphics[G_INTRO].sel != 0; }
+
 /* A mod changes how the game plays (tj_mods.cpp). */
 void tj_menu_scores_off(void) { s_cheated = s_modded = true; }
 
@@ -651,6 +656,8 @@ void tj_menu_init(void)
     const char* rumble = getenv("PS3RECOMP_PAD_RUMBLE");
     graphics[G_RUMBLE].sel = 1;
     for (int i = 0; rumble && i < COUNT(rumbles); i++) if (atoi(rumble) == (int)rumbles[i].value) graphics[G_RUMBLE].sel = i;
+    const char* logos = getenv("TJ_SKIP_LOGOS");
+    graphics[G_INTRO].sel = !logos || strcmp(logos, "0");
     const char* clock = getenv("TJ_GPU_CLOCK");
     graphics[G_CLOCK].sel = clock && !strcmp(clock, "1");
     if (!tj_gpu_clock_supported()) pages[0].count = G_CLOCK;       /* its row is the last */

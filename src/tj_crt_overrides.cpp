@@ -502,6 +502,8 @@ void tj_signal_spu_task_group(uint32_t manager_ea)
     tj_finish_spu_task_group_publish(manager_ea);
 }
 
+bool tj_menu_skip_intro();      /* tj_menu.cpp: a setting, on by default */
+
 /* TJ_TITLE_STATE=1: report post-update changes in the title/menu controller
  * reached by func_001E7404. The fields are raw observations, deliberately not
  * named as menu states until an input-free trace correlates guest behavior.
@@ -521,6 +523,20 @@ void tj_title_menu_state_trace(ppu_context* ctx, uint32_t menu_ea,
         if (rejected_actor_hits++ < 2)
             fprintf(stderr, "[TJ-TITLE-ACTOR] ignored tid=%llu menu=%08X result=%08X\n",
                     (unsigned long long)ctx->thread_id, menu_ea, result);
+    }
+    /* The company logos and the title film, 50 s: go on as if START had been pressed once they are over (it does
+     * nothing before that). Screen 0xA step 1 plays them, step 0xB fades to "press any button". Once per start: left
+     * alone, the title goes back to the film, and then somebody may want to see it. */
+    static bool intro_over = false;
+    if (!intro_over && ctx && ctx->thread_id == 1 && menu_ea && (uint32_t)ctx->lr == menu_return_lr) {
+        const uint32_t screen = vm_read32(menu_ea + 0x2C), step = vm_read32(menu_ea + 0x30);
+        if (screen == 0x14 || screen == 0x1E) intro_over = true;
+        else if (screen == 0xA && step == 1 && vm_read32(menu_ea + 0x34) >= 30 && tj_menu_skip_intro()) {
+            vm_write32(menu_ea + 0x34, 0);
+            vm_write32(menu_ea + 0x30, 0xB);
+            intro_over = true;
+            fprintf(stderr, "[TJ-TITLE] logos skipped\n");
+        }
     }
     if ((!trace_state && !title_gate) || !ctx || ctx->thread_id != 1 ||
         (uint32_t)ctx->lr != menu_return_lr) return;

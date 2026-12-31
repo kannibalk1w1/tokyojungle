@@ -36,6 +36,8 @@
 #ifdef _WIN32
 #include <mmsystem.h>
 #endif
+#include <atomic>
+#include <time.h>
 #include "tj_vblank_cadence.h"
 #include "tj_vblank_source.h"
 
@@ -1333,9 +1335,37 @@ static void tj_flip_timeline_dump(void)
     t.dumped = 1;
 }
 
+/* How long each frame took: from the moment the one before it was shown until it was ready to be shown itself.
+ * What is left until the next VBlank is time to spare; tj_gpu_clock.cpp sets the processor's clock by it. */
+static std::atomic<uint32_t> s_tj_frame_us[64], s_tj_frames;
+static uint64_t s_tj_shown_ns;
+static uint64_t tj_frame_now_ns()
+{
+    struct timespec t; timespec_get(&t, TIME_UTC);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+static void tj_frame_ready()
+{
+    if (!s_tj_shown_ns) return;
+    const uint64_t us = (tj_frame_now_ns() - s_tj_shown_ns) / 1000;
+    const uint32_t n = s_tj_frames.load(std::memory_order_relaxed);
+    s_tj_frame_us[n % 64].store(us > 1000000 ? 1000000 : (uint32_t)us, std::memory_order_relaxed);
+    s_tj_frames.store(n + 1, std::memory_order_release);
+}
+/* The frames since `seen`, at most 64, in microseconds; returns how many. */
+int tj_present_frame_times(uint32_t* seen, uint32_t out[64])
+{
+    const uint32_t n = s_tj_frames.load(std::memory_order_acquire);
+    if (n - *seen > 64) *seen = n - 64;
+    int k = 0;
+    for (; *seen != n; ++*seen) out[k++] = s_tj_frame_us[*seen % 64].load(std::memory_order_relaxed);
+    return k;
+}
+
 static int tj_present_complete_ticket(const tj_gcm_flip_ticket* ticket)
 {
     int completed = cellGcm_complete_flip_ticket(ticket);
+    s_tj_shown_ns = tj_frame_now_ns();
     static const bool trace = getenv("TJ_GCM_LABEL_TRACE") != nullptr;
     static unsigned reports = 0;
     if (trace && reports++ < 8)
@@ -1675,6 +1705,7 @@ static int tj_present_flip(int vblank, tj_gcm_flip_ticket* awaiting_vblank)
         if (phase_hold) rsx_d3d12_backend_present_hold_arm(0);
     }
     tj_flip_timeline_present_return();
+    tj_frame_ready();
     if (!vblank && cellGcm_flip_uses_vsync())
         *awaiting_vblank = ticket;
     else tj_present_complete_ticket(&ticket);
