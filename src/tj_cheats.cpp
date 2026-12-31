@@ -48,7 +48,7 @@ bool loaded(float x, float z)
     return false;
 }
 
-vec s_ahead = { 0, 0, 1 };              /* the way the player last walked */
+vec s_ahead = { 0, 0, -1 };             /* the way the player last walked */
 vec s_spot; bool s_have_spot;           /* saved, without the city's shift */
 struct { uint32_t pc; vec to, from; int waited; bool there; } s_trip;    /* pc 0: none */
 float s_floor;                          /* the height where walking through walls began */
@@ -73,7 +73,11 @@ const char* spawn(uint32_t pc, int species)
 {
     if (vm_read32(WORLD + 0x34)) return "Not now";      /* the area is changing */
     const vec at = place(pc);
-    vec v = { at.x + s_ahead.x * 400, at.y + 100, at.z + s_ahead.z * 400 };
+    /* Behind the player as the camera (0x3CC480: +0x10 where it is, +0x20 what it looks at) sees it, so that it shows. */
+    float dx = get(0x3CC4A0) - get(0x3CC490), dz = get(0x3CC4A8) - get(0x3CC498);
+    const float d = sqrtf(dx * dx + dz * dz);
+    if (d > 1 && d < 5000) { dx /= d; dz /= d; } else { dx = 0; dz = -1; }
+    vec v = { at.x + dx * 300, at.y + 100, at.z + dz * 300 };
     if (!loaded(v.x, v.z)) v = { at.x, at.y + 100, at.z };
     set_place(pc, v);                   /* lent to the call as its position */
     const uint32_t made = call(ADD_ANIMAL, WORLD, pc + 0x2F0, (uint32_t)species, 0, 0, 0);

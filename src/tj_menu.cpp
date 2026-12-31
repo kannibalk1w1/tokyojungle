@@ -143,7 +143,7 @@ item cheats[] = {
     PICK("Jump height", "", F32, 0xB5D3C0, jumps),
     { "Walk through walls", "R2 up, L2 down; faster, too", NOCLIP, 0, off_on, 2, {0}, 0, 0 },
     PICK("Teleport", "%s: go. Ahead is the way you last walked", DO, TJ_TELEPORT, places),
-    PICK("Spawn an animal", "%s: it appears in front of you", DO, TJ_SPAWN_ANIMAL, species),
+    PICK("Spawn an animal", "%s: it appears near you", DO, TJ_SPAWN_ANIMAL, species),
     PICK("Give an item", "%s: into the bag", DO, TJ_GIVE_ITEM, goods),
 };
 item developer[] = {
