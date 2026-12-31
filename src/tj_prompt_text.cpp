@@ -374,6 +374,8 @@ void log_rewrite(const char* in, size_t in_len, const char* out, size_t out_len,
 }  // namespace
 
 /* post_lift hook at func_00198590 entry (r4 = text job). Any guest thread. */
+void tj_text_sheet_drawn(uint32_t job);   /* tj_text_sheets.cpp */
+
 void tj_prompt_rewrite_job(uint32_t job)
 {
     if (!s_hook_seen && !InterlockedExchange(&s_hook_seen, 1))
@@ -386,6 +388,7 @@ void tj_prompt_rewrite_job(uint32_t job)
         pad_mode = v && !strcmp(v, "deck");
     }
     if (!job) return;
+    tj_text_sheet_drawn(job);
     g_pad = false;
     if (!cellPad_prompt_keys(&sig, vks)) {
         if (!pad_mode) return;

@@ -367,7 +367,8 @@ add_executable(tokyojungle
     src/tj_crt_overrides.cpp
     src/tj_cores.cpp              # TJ_DEDICATED_CORES
     src/tj_prompt_text.cpp        # PC key names in game text (post_lift hook)
-    src/tj_camera.cpp             # screens that are not 16:9 (post_lift hook)
+    src/tj_camera.cpp
+    src/tj_text_sheets.cpp        # the map's names (post_lift hook)
     src/tj_pamf_media.cpp
     src/tj_present.cpp
     src/tj_gcm_interrupt.cpp

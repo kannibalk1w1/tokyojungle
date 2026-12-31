@@ -501,8 +501,11 @@ void guest_put(const item& it, uint32_t v) { if (it.type == U8) vm_write8(it.ea,
 
 } // namespace
 
+extern "C" uint64_t ppu_guest_call_ct(uint32_t code, uint32_t toc, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+
 /* TJ_POKE_CMD=<file>: read and write guest variables from a test script. Each
- * line is "<addr> <u8|u32|f32> [value]" "trophy <id>" or "resume"; values read are logged. The file is
+ * line is "<addr> <u8|u32|f32> [value]", "trophy <id>", "dump <addr> <bytes> <file>",
+ * "call <addr> [r3 r4 r5]" (hex) or "resume"; values read are logged. The file is
  * removed once done. Off unless the variable is set. */
 static void poke_poll(void)
 {
@@ -519,6 +522,17 @@ static void poke_poll(void)
         if (!strncmp(line, "resume", 6)) { s_run_start = now_ms(); continue; }      /* as if continued just now */
         if (sscanf(line, "trophy %d", &trophy) == 1) {      /* a real unlock: set TJ_TROPHY_DIR in tests */
             fprintf(stderr, "[TJ-POKE] trophy %d = 0x%X\n", trophy, (unsigned)sceNpTrophyUnlockTrophy(0, 0, trophy, nullptr));
+            continue;
+        }
+        unsigned at, bytes, args[3] = { 0, 0, 0 };
+        char file[96];
+        if (sscanf(line, "dump %x %u %95s", &at, &bytes, file) == 3) {      /* guest memory to a file */
+            if (FILE* o = fopen(file, "wb")) { fwrite(vm_base + at, 1, bytes, o); fclose(o); }
+            continue;
+        }
+        if (sscanf(line, "call %x %x %x %x", &at, &args[0], &args[1], &args[2]) >= 1) {   /* a game function, here and now */
+            ppu_guest_call_ct(at, vm_read32(0x003428F4), args[0], args[1], args[2], 0, 0, 0, 0, 0);
+            fprintf(stderr, "[TJ-POKE] called %08X\n", at);
             continue;
         }
         const int n = sscanf(line, "%x %7s %31s", &ea, type, value);

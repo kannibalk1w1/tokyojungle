@@ -338,6 +338,18 @@ RANKING_OFFER_SITE = (
     ))
 RANKING_OFFER_MARK = RANKING_OFFER_SITE[3]
 
+# The map's names (src/tj_text_sheets.cpp): the game's cellGcmSetTransferImage.
+# r4 = direction, r8 = destination y, r9/r10 = source offset and pitch; the
+# rest of the arguments are on the caller's stack, 0x140 above r1 by now.
+TEXT_COPY_SITE = (
+    "001FC4EC", b"ctx->gpr[14] = vm_read32(ctx->gpr[1] + 0x1D4);", False,
+    "tj-text-copy", (
+        "        { extern void tj_text_sheet_copied(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);",
+        "          tj_text_sheet_copied((uint32_t)ctx->gpr[4], (uint32_t)ctx->gpr[8], (uint32_t)ctx->gpr[9],",
+        "                               (uint32_t)ctx->gpr[10], (uint32_t)ctx->gpr[1] + 0x1B4); }",
+    ))
+TEXT_COPY_MARK = TEXT_COPY_SITE[3]
+
 
 def patch_site_file(path, site):
     """Insert one hook site; 1 when `path` holds it."""
@@ -824,7 +836,7 @@ def place_for_input(ident):
     Returns {hook key: reason} for diagnostic seams the input declares
     unplaced. Any other address outside a verified band raises."""
     global HEAP_PATCHES, VRFIZ_PATCHES, FADE_TRACE_SITES, GEOMETRY_PRODUCER_SITES
-    global PROMPT_TEXT_SITE, CAMERA_SITE, RANKING_OFFER_SITE
+    global PROMPT_TEXT_SITE, CAMERA_SITE, RANKING_OFFER_SITE, TEXT_COPY_SITE
     identity.activate(ident)
     if ident.is_reference:
         return {}
@@ -848,6 +860,7 @@ def place_for_input(ident):
     PROMPT_TEXT_SITE = (ident.hex(PROMPT_TEXT_SITE[0]),) + PROMPT_TEXT_SITE[1:]
     CAMERA_SITE = (ident.hex(CAMERA_SITE[0]),) + CAMERA_SITE[1:]
     RANKING_OFFER_SITE = (ident.hex(RANKING_OFFER_SITE[0]),) + RANKING_OFFER_SITE[1:]
+    TEXT_COPY_SITE = (ident.hex(TEXT_COPY_SITE[0]),) + TEXT_COPY_SITE[1:]
     return unplaced
 
 
@@ -985,13 +998,13 @@ def patch_all():
             done.add(MLAA_SKIP_ADDR)
         if patch_prompt_text_file(path):
             done.add(PROMPT_TEXT_MARK)
-        for site in (CAMERA_SITE, RANKING_OFFER_SITE):
+        for site in (CAMERA_SITE, RANKING_OFFER_SITE, TEXT_COPY_SITE):
             if patch_site_file(path, site):
                 done.add(site[3])
     want = set(CRT_SKIPS) | set(HEAP_PATCHES) | set(VRFIZ_PATCHES) | set(GEOMETRY_PRODUCER_SITES) | {TASK_WAKE_ADDR, TASK_SIGNAL_ADDR, COMPLETION_WAIT_ADDR, SCENE_STATE_ADDR,
         FADE_STATE_ADDR, NO_MEDIA_COMPLETE_ADDR, TITLE_STATE_ADDR,
         TITLE_GATE_SCENE_KEY, TITLE_GATE_INPUT_KEY, MAIN_MENU_GATE_KEY, MLAA_SKIP_ADDR,
-        PROMPT_TEXT_MARK, CAMERA_MARK, RANKING_OFFER_MARK}
+        PROMPT_TEXT_MARK, CAMERA_MARK, RANKING_OFFER_MARK, TEXT_COPY_MARK}
     want -= set(unplaced)
     print("post_lift: %d/%d patches; vector-minmax-be %d patches" %
           (len(done), len(want), vector_minmax_changed))
