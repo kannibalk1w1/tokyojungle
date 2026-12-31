@@ -99,6 +99,8 @@ const choice goods[] = {
 const choice places[] = { { "Save this spot", TJ_SAVE_SPOT }, { "The saved spot", TJ_SAVED_SPOT }, { "10 m ahead", TJ_AHEAD_10 }, { "50 m ahead", TJ_AHEAD_50 } };
 const choice photo[] = { { "Start", 0 } };
 choice copies[24] = { { "None yet", 0 } };     /* filled by list_copies */
+choice cities[2 + TJ_CITIES] = { { "New each time", 0 }, { "Daily challenge", TJ_CITY_DAILY } };     /* the numbers: tj_menu_init */
+const choice wilds[] = { { "Original", 0 }, { "Shuffled", 1 }, { "Wild", 2 } };
 const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 } };
 
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
@@ -160,7 +162,8 @@ item developer[] = {
     SWITCH("Freeze populations", "Animal numbers stop changing", 0xC0408D),
 };
 item runs[] = {
-    PICK("Daily challenge", "", HOST, 0, off_on),        /* its help is today's result */
+    PICK("City", "", HOST, 0, cities),                    /* its help: run_help */
+    PICK("Animals", "", HOST, 0, wilds),
 };
 struct page { const char* title; item* items; int count; };
 page pages[] = {
@@ -241,6 +244,12 @@ void trophy_row(canvas& c, int i, int y)
     c.text(c.w - 20 - (int)strlen(line) * TJ_FONT_W, y, line, when ? INK : DIM);
 }
 
+std::string run_help()
+{
+    const int city = runs[0].sel, animals = runs[1].sel;
+    if (s_row == 1) return !animals ? "The animals live where the game puts them" : animals == 1 ? "Swapped with others of their kind, another way in every city" : "Anything can live anywhere. Good luck";
+    return city == 1 ? tj_daily_line(animals) : city ? "The same number, the same city: play it again or share it" : "Left and Right: a daily challenge, or one of 99 cities";
+}
 void draw_menu(const char* answer = nullptr)
 {
     const int W = 720, row = 32, rows = 9;
@@ -269,14 +278,15 @@ void draw_menu(const char* answer = nullptr)
     const bool deck = prompts && !strcmp(prompts, "deck");
     if (s_page != TROPHIES) {
         char help[96]; snprintf(help, sizeof help, p.items[s_row].help, deck ? "A" : "Cross");     /* only rows of DO have a %s */
-        const std::string daily = s_page == RUNS ? tj_daily_line() : "";
-        c.text(20, f, answer ? answer : daily.empty() ? help : daily.c_str(), answer ? HOT : INK);
+        const std::string run = s_page == RUNS ? run_help() : help;
+        c.text(20, f, answer ? answer : run.c_str(), answer ? HOT : INK);
     }
     else if (!p.count) c.text(20, f, "The game's trophy pack was not found", INK);
     else {
         const tj_trophy& t = tj_trophies()[s_row];
         c.text(20, f, t.hidden && !sceNpTrophyHostUnlockTime(t.id) ? "" : t.detail.c_str(), INK);
     }
+    if (s_page == RUNS) c.text(20, 60 + 3 * row + 4, "From the next new Survival run. Kept off the all-time rankings", DIM);
     if (s_page == CHEATS || s_page == DEVELOPER)
         c.text(20, 60 + (rows - 1) * row + 4, s_modded ? "Scores do not count with the mods you use now"
                                                   : s_cheated ? "New scores do not count until you restart the game"
@@ -406,7 +416,9 @@ void scores_frame(uint32_t mode)
     const uint32_t bits = vm_read32(RUN + 0x187C);
     float survived; memcpy(&survived, &bits, 4);
     const float played = (float)(now_ms() - s_run_start) / 1000.0f;
-    const bool refuse = s_cheated || (mark && survived > played + 5.0f);
+    /* A chosen city can be learnt by trying again, and other animals make another game: not ranked either. */
+    if (tj_daily_run() && !mark) { mark = true; if (FILE* f = fopen(cheats_mark().c_str(), "w")) fclose(f); }     /* nor when continued later */
+    const bool refuse = s_cheated || tj_daily_run() || (mark && survived > played + 5.0f);
     bool refused = false;
     const uint32_t points = vm_read32(RUN + 0x1878);
     for (uint32_t i = 0; i < BOARDS; i++) {
@@ -435,11 +447,10 @@ void scores_frame(uint32_t mode)
             for (uint32_t k = 0; k < SAVED_WORDS; k++) vm_write32(saved + k * 4, old.saved[k]);
             for (uint32_t k = 0; k < 2; k++) vm_write32(date + k * 4, old.date[k]);
             vm_write8(used, old.used);
-            fprintf(stderr, "[TJ-SCORE] cheats were used: %u not kept on the game's board %u (survived %.0f s, played %.0f s)\n", score, i, survived, played);
+            fprintf(stderr, "[TJ-SCORE] cheats, a chosen city or other animals: %u not kept on the game's board %u (survived %.0f s, played %.0f s)\n", score, i, survived, played);
             continue;
         }
-        /* A day's world can be learnt by trying again, so it stays off the all-time rankings. */
-        if (fresh && i >= SINGLE && score <= 0x7FFFFFFFu && !tj_daily_run()) {
+        if (fresh && i >= SINGLE && score <= 0x7FFFFFFFu) {
             rl_ach_lboard(1 + i - SINGLE, (int32_t)score);
             fprintf(stderr, "[TJ-SCORE] new best on board %u: %u (survived %.0f s, played %.0f s)\n", 1 + i - SINGLE, score, survived, played);
         }
@@ -814,7 +825,7 @@ void tj_menu_guest_frame(uint32_t mode)
     {
         const uint32_t clock = vm_read32(0xA6ED2C), survived = vm_read32(0xA92FF0 + 0x187C);
         float at, lived; memcpy(&at, &clock, 4); memcpy(&lived, &survived, 4);
-        tj_daily_want(runs[0].sel != 0);
+        tj_daily_want((int)cities[runs[0].sel].value, runs[1].sel);
         tj_daily_frame(mode, vm_read32(0xBCB738), at, vm_read32(0xA6ED20) != 0, lived, vm_read32(0xA92FF0 + 0x1878), s_cheated);
     }
     hud_frame(mode);
@@ -867,7 +878,10 @@ void tj_menu_init(void)
     tj_backup_start(getenv("PS3_SAVEDATA_ROOT"), cheated.c_str());
     std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::seconds(5)); tj_backup_poll(cellSaveData_busy() != 0); } }).detach();
     if (const std::string own = settings_path(); !own.empty()) tj_daily_start(own.substr(0, own.rfind('/') + 1) + "daily-scores.txt");
-    if (const char* daily = getenv("TJ_DAILY")) runs[0].sel = !strcmp(daily, "1");
+    static char numbers[TJ_CITIES][4];
+    for (int i = 0; i < TJ_CITIES; i++) { snprintf(numbers[i], sizeof numbers[i], "%d", i + 1); cities[2 + i] = { numbers[i], (float)(i + 1) }; }
+    if (const char* city = getenv("TJ_CITY")) { const int n = atoi(city); runs[0].sel = !strcmp(city, "daily") ? 1 : n >= 1 && n <= TJ_CITIES ? n + 1 : 0; }
+    if (const char* how = getenv("TJ_ANIMALS")) { const int n = atoi(how); runs[1].sel = n >= 0 && n <= 2 ? n : 0; }
     const char* off = getenv("TJ_MENU");
     if (off && !strcmp(off, "0")) return;
     const char* s = getenv("PS3RECOMP_VK_RENDER_SCALE");

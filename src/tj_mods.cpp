@@ -13,6 +13,7 @@
  * Mods that change how the game plays turn the scores off, like the cheats. */
 #ifndef _WIN32
 #include "ppu_memory.h"
+#include "tj_daily.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -28,6 +29,7 @@
 #include <vector>
 
 namespace fs = std::filesystem;
+extern "C" int (*ps3_vfs_host_file)(const char* key, char* host_path, size_t cap);     /* vfs_mods.c */
 void tj_menu_scores_off(void);          /* tj_menu.cpp */
 
 namespace {
@@ -136,19 +138,26 @@ struct mod {
 };
 
 /* Runs fn(group) for every animal group of the Survival spawn lists: 0xA0 bytes, the model at +4
- * and the size at +0x18. A POPINFO block holds areas of 0x70 bytes, then the groups. */
-template <class F> void each_group(mod& m, F fn)
+ * and the size at +0x18. A POPINFO block holds areas of 0x70 bytes, then the groups. The kind is at
+ * +0: 0 animals, 3 the special ones of events; 1, 2 and 4 are not animals (1 only has the numbers 0-3). */
+enum { ANIMALS = 0, SPECIAL = 3 };
+template <class F> void each_group_of(bytes& d, F fn)
 {
-    for (const std::string& file : m.match("data/sv_*.pac")) {
-        bytes& d = m.open(file);
-        const uint32_t blocks = std::min(get32(d, 0x10), 256u);
-        for (uint32_t i = 0; i < blocks; i++) {
-            const uint32_t o = get32(d, 0x14 + 4 * i);
-            if (!o || o + 0x20ull > d.size() || memcmp(&d[o], "POPINFO", 7)) continue;
-            const uint64_t first = o + 0x20ull + get32(d, o + 0x14) * 0x70ull, n = get32(d, o + 0x18);
-            for (uint64_t k = 0; k < n && first + (k + 1) * 0xA0 <= d.size(); k++) fn(d, (size_t)(first + k * 0xA0));
+    const uint32_t blocks = std::min(get32(d, 0x10), 256u);
+    for (uint32_t i = 0; i < blocks; i++) {
+        const uint32_t o = get32(d, 0x14 + 4 * i);
+        if (!o || o + 0x20ull > d.size() || memcmp(&d[o], "POPINFO", 7)) continue;
+        const uint64_t first = o + 0x20ull + get32(d, o + 0x14) * 0x70ull, n = get32(d, o + 0x18);
+        for (uint64_t k = 0; k < n && first + (k + 1) * 0xA0 <= d.size(); k++) {
+            const size_t g = (size_t)(first + k * 0xA0);
+            const uint32_t kind = get32(d, g);
+            if (kind == ANIMALS || kind == SPECIAL) fn(d, g, kind);
         }
     }
+}
+template <class F> void each_group(mod& m, F fn)
+{
+    for (const std::string& file : m.match("data/sv_*.pac")) each_group_of(m.open(file), [&](bytes& d, size_t g, uint32_t) { fn(d, g); });
     m.gameplay = true;
 }
 
@@ -294,6 +303,69 @@ void rule(mod& m, const std::string& line)
     }
 }
 
+/* ---- the randomiser ----
+ * Swaps the animals of the Survival spawn lists by name, one for one, so no part of the city gets
+ * more kinds than it had: only some fit in memory at once. The special ones of events stay. */
+const char* const kin[] = {              /* "shuffled" swaps only within a line */
+    "Crow, Pigeon, Archaeopteryx",
+    "Rabbit, Chick, Chicken, Sika deer, Sheep, Pig, Gazelle, Blackbuck, Goat, Axis deer, Porcupine",
+    "Alley Cat, Silky terrier, Pomeranian, Beagle, Fat Cat, Lion cub, Chimpanzee, Golden retriever, Boar, Tosa, Jackal, Wolf, Lycaon, Hyena",
+    "Dairy cow, Ostrich, Thoroughbred, Zebra, Giant moa, Kangaroo, Panda, Buffalo, White Horse",
+    "Cheetah, Deinonychus, Black panther, Dilophosaurus, Lioness, Lion, Tiger, Sabre-Toothed tiger, Bear, Crocodile, Polar bear",
+    "Giraffe, Hippopotamus, Elephant, Mammoth, ERC-2000, Homo Erectus",
+};
+void shuffle(bytes& d, uint32_t seed, bool wild)
+{
+    uint64_t x = (uint64_t)seed << 8 | (wild ? 2 : 1);
+    auto next = [&x](uint32_t n) {       /* splitmix64: the same on every machine */
+        uint64_t z = (x += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return (uint32_t)((z ^ (z >> 31)) % n);
+    };
+    int to[MODELS];
+    for (int i = 0; i < MODELS; i++) to[i] = i;
+    auto swap_around = [&](const std::vector<std::vector<int>>& names) {       /* the models of each name */
+        std::vector<size_t> order(names.size());
+        for (size_t i = 0; i < order.size(); i++) order[i] = i;
+        for (size_t i = order.size(); i > 1; i--) std::swap(order[i - 1], order[next((uint32_t)i)]);
+        for (size_t i = 0; i < names.size(); i++) for (int m : names[i]) to[m] = order[i] == i ? m : names[order[i]][0];
+    };
+    std::vector<std::vector<int>> all;
+    for (const char* line : kin) {
+        std::vector<std::vector<int>> names;
+        for (const std::string& n : split(line, ',')) names.push_back(find_animals(n));
+        if (!wild || line == kin[0]) swap_around(names);         /* birds stay birds: they need the air */
+        else all.insert(all.end(), names.begin(), names.end());
+    }
+    if (wild) swap_around(all);
+    each_group_of(d, [&](bytes& b, size_t g, uint32_t kind) {
+        const uint32_t m = get32(b, g + 4);
+        if (kind == ANIMALS && m < MODELS) put32(b, g + 4, (uint32_t)to[m]);
+    });
+}
+fs::path s_made;                         /* where the changed lists go */
+/* The game reads its lists again for every run (ps3_vfs_host_file). */
+int host_file(const char* key, char* path, size_t cap)
+{
+    uint32_t seed; const int how = tj_daily_animals(&seed);
+    if (!how || fnmatch("data/sv_*.pac", key, 0)) return 0;
+    std::ifstream in(path, std::ios::binary);
+    bytes d(std::istreambuf_iterator<char>(in), {});
+    if (d.size() < 0x20) return 0;
+    try { shuffle(d, seed, how == 2); } catch (const bad&) { return 0; }
+    std::error_code e;
+    fs::create_directories(s_made, e);
+    const fs::path file = s_made / fs::path(key).filename(), part = file.string() + ".part";
+    std::ofstream out(part, std::ios::binary);
+    out.write((const char*)d.data(), (std::streamsize)d.size());
+    out.close();
+    if (out) fs::rename(part, file, e);
+    if (!out || e || file.string().size() >= cap) { fprintf(stderr, "[TJ-RANDOM] cannot write %s: the animals stay as they are\n", file.c_str()); return 0; }
+    strcpy(path, file.c_str());
+    fprintf(stderr, "[TJ-RANDOM] %s: %s animals, number %u\n", key, how == 2 ? "wild" : "shuffled", seed);
+    return 1;
+}
+
 /* Looks, sounds and texts are free; other files of the game may change how it plays. */
 bool plays_different(const fs::path& mod_dir)
 {
@@ -310,6 +382,12 @@ bool plays_different(const fs::path& mod_dir)
 /* Before the game opens a file. */
 void tj_mods_init(void)
 {
+    if (const char* saves = getenv("PS3_SAVEDATA_ROOT"); saves && *saves) {
+        s_made = fs::path(saves).lexically_normal();
+        if (!s_made.has_filename()) s_made = s_made.parent_path();
+        s_made = s_made.parent_path() / ".animals";
+        ps3_vfs_host_file = host_file;
+    }
     const char* root = getenv("PS3_MODS_ROOT"); const char* game = getenv("PS3_VFS_ROOT");
     if (!root || !*root || !game) return;
     std::error_code e;

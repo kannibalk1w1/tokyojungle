@@ -32,7 +32,7 @@ int main(int, char** v)
     tj_daily_start(v[1]);
     run(3, 5, 60); CHECK(seeds.empty() && !news() && !tj_daily_run(), "off: nothing is seeded");
     end(4, 9);
-    tj_daily_want(true);
+    tj_daily_want(TJ_CITY_DAILY, 0);
     frame(0, 0); run(3, 5, 60); auto one = seeds;
     CHECK(one.size() > 2 * 16 && one[0] == 20261231, "seeded in loading and in play");
     CHECK(news() && a == "Daily challenge 2026-12-31" && tj_daily_run(), "the start is told");
@@ -40,19 +40,30 @@ int main(int, char** v)
     CHECK(!news(), "told once"); CHECK(tj_daily_run(), "still the last run");
     run(9, 5, 30, 4, 1500); CHECK(seeds == one, "a slower machine gets the same seeds"); news();
     end(4, 1500); CHECK(!news(), "left early: the old run's score is not taken");
-    CHECK(tj_daily_line() == "Today: best 1,500 points, 2 tries", "the line");
+    CHECK(tj_daily_line(0) == "Today: best 1,500 points, 2 tries", "the line");
     run(1, 5, 60, 4, 1500); news(); end(3, 200); CHECK(news() && b == "200 points. Your best: 1,500", "a worse score");
     run(1, 5, 60); news(); end(3, 9999, true); CHECK(news() && b.find("not counted") != std::string::npos, "cheats");
     run(1, 5, 60); news(); end(300, 9999); CHECK(news() && b.find("continued") != std::string::npos, "a continued run, by its time");
     run(1, 5, 60, 0, 0, false, 100); CHECK(news() && b.find("continued") != std::string::npos && !tj_daily_run(), "a continued run, by its clock");
     run(1, 5, 60, 0, 0, true); CHECK(!news() && !tj_daily_run(), "story missions are left alone");
-    frame(0, 0); run(1, 5, 60); tj_daily_want(false); news(); setenv("TJ_DAILY_DATE", "20270101", 1);
+    frame(0, 0); run(1, 5, 60); tj_daily_want(0, 0); news(); setenv("TJ_DAILY_DATE", "20270101", 1);
     end(3, 5000); CHECK(news() && a == "Daily challenge 2026-12-31" && b == "5,000 points: your best today", "switched off and past midnight: the run keeps its day");
-    CHECK(tj_daily_line().find("Next new run") == 0, "a new day has no results");
+    CHECK(tj_daily_line(0).find("Next new run") == 0, "a new day has no results");
     run(1, 5, 60); CHECK(seeds.empty() && !tj_daily_run(), "off again"); end(3, 7);
-    tj_daily_want(true); run(3, 5, 60); CHECK(seeds != one && seeds[0] == 20270101, "another day, other seeds"); news(); end(3, 0);
+    tj_daily_want(TJ_CITY_DAILY, 0); run(3, 5, 60); CHECK(seeds != one && seeds[0] == 20270101, "another day, other seeds"); news(); end(3, 0);
     CHECK(news() && b == "0 points. Your best: 0", "no points");
-    tj_daily_start(v[1]); CHECK(tj_daily_line() == "Today: best 0 points, 1 try", "read back");
+    tj_daily_start(v[1]); CHECK(tj_daily_line(0) == "Today: best 0 points, 1 try", "read back");
+    uint32_t n = 0;
+    CHECK(!tj_daily_animals(&n) || tj_daily_animals(&n) == 0, "original animals");
+    tj_daily_want(TJ_CITY_DAILY, 2); run(1, 5, 60); CHECK(tj_daily_animals(&n) == 2 && n == 20270101, "the daily's animals");
+    CHECK(news() && a == "Daily challenge 2027-01-01, wild animals", "their name"); end(3, 70); news();
+    CHECK(tj_daily_line(0) == "Today: best 0 points, 1 try" && tj_daily_line(2) == "Today: best 70 points, 1 try", "kept apart");
+    tj_daily_start(v[1]); CHECK(tj_daily_line(0) == "Today: best 0 points, 1 try" && tj_daily_line(2) == "Today: best 70 points, 1 try", "and read back apart");
+    tj_daily_want(57, 1); run(1, 5, 60); auto city = seeds; CHECK(seeds[0] == 57 && news() && a == "City 57, shuffled animals", "a numbered city");
+    end(3, 1234567); CHECK(news() && b == "1,234,567 points", "its score"); CHECK(tj_daily_animals(&n) == 0, "over: the lists are the game's again");
+    run(2, 5, 30); CHECK(seeds == city, "the same again"); end(3, 1);
+    tj_daily_want(0, 1); run(1, 5, 60); CHECK(seeds[0] >= 1 && seeds[0] <= 99 && tj_daily_run(), "shuffled without a city: one is picked"); end(3, 1);
+    tj_daily_want(0, 0); run(1, 5, 60); CHECK(seeds.empty() && !tj_daily_run(), "all off"); 
     printf("%d checks, %d failed\n", checks, bad); return bad != 0;
 }''')
 subprocess.run(["g++","-std=c++20","-Wall","-Wextra","-Werror","-I",here+"/../src",tmp.name+"/t.cpp",here+"/../src/tj_daily.cpp","-o",tmp.name+"/t"],check=True)
