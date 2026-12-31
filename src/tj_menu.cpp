@@ -20,6 +20,7 @@
 #include "tj_gpu_clock.h"
 #include "tj_cheats.h"
 #include "tj_photo.h"
+#include "tj_backup.h"
 #ifdef TJ_RECOMP_ACHIEVEMENTS
 #include <rl_achievements.h>
 #endif
@@ -28,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <thread>
 #include <time.h>
 #include <vector>
 
@@ -36,6 +38,7 @@ extern "C" void cellPadSetRumbleStrength(int percent, int sample);
 extern "C" void cellPadSetRemap(const unsigned short* from);
 extern "C" void cellGcmSetHostFrameRate(int fps);
 extern "C" unsigned cellSaveDataHostReadCount(void);
+extern "C" int cellSaveData_busy(void);
 #ifndef TJ_VERSION
 #define TJ_VERSION "0.0.0"
 #endif
@@ -52,7 +55,7 @@ namespace {
 enum { SELECT = 1 << 0, L3 = 1 << 1, R3 = 1 << 2, UP = 1 << 4, RIGHT = 1 << 5, DOWN = 1 << 6,
        LEFT = 1 << 7, L1 = 1 << 10, R1 = 1 << 11, CIRCLE = 1 << 13, CROSS = 1 << 14 };
 
-enum kind { HOST, U8, U32, F32, FILL, DO, NOCLIP, PHOTO };   /* FILL: a player meter kept at its maximum; DO: done on Cross, ea = the deed */
+enum kind { HOST, U8, U32, F32, FILL, DO, NOCLIP, PHOTO, SAVES };   /* FILL: a player meter kept at its maximum; DO: done on Cross, ea = the deed */
 struct choice { const char* name; float value; };
 struct item {
     const char* label;
@@ -94,12 +97,13 @@ const choice goods[] = {
 };
 const choice places[] = { { "Save this spot", TJ_SAVE_SPOT }, { "The saved spot", TJ_SAVED_SPOT }, { "10 m ahead", TJ_AHEAD_10 }, { "50 m ahead", TJ_AHEAD_50 } };
 const choice photo[] = { { "Start", 0 } };
+choice copies[24] = { { "None yet", 0 } };     /* filled by list_copies */
 const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 } };
 
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
 #define PICK(label, help, type, ea, list) { label, help, type, ea, list, COUNT(list), {0}, 0, 0 }
 
-enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUDSHOW, G_HUD, G_HUDSIZE, G_RUMBLE, G_BLUR, G_PHOTO, G_INTRO, G_COUNTER, G_CLOCK };
+enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUDSHOW, G_HUD, G_HUDSIZE, G_RUMBLE, G_BLUR, G_PHOTO, G_INTRO, G_COUNTER, G_SAVES, G_CLOCK };
 item graphics[] = {
     PICK("Profile", "3x/30, 2x/30, 2x/60, 1x/60 or, to save battery, 1x/30", HOST, 0, profiles),
     PICK("Render scale", "Higher is sharper and slower", HOST, 0, scales),
@@ -115,6 +119,7 @@ item graphics[] = {
     PICK("Photo mode", "%s: start. The world stands still, the camera is yours", PHOTO, 0, photo),
     PICK("Skip the logos", "Start at the title screen, 50 seconds sooner", HOST, 0, off_on),
     PICK("Show frame rate", "", HOST, 0, off_on),
+    { "Bring back a save", "%s: this copy, at the next start of the game", SAVES, 0, copies, 1, {0}, 0, 0 },
     PICK("Full speed in busy scenes", "Raises the graphics clock when needed; uses more battery", HOST, 0, off_on),    /* a Deck only */
 };
 /* What the game calls its actions (its Controls page) and the buttons they are on; only in play, menus keep theirs. */
@@ -252,7 +257,7 @@ void draw_menu(const char* answer = nullptr)
         const item& it = p.items[i];
         c.text(20, y + 4, it.label, i == s_row ? INK : DIM);
         char v[40]; snprintf(v, sizeof v, i == s_row ? "< %s >" : "%s", it.choices[it.sel].name);
-        c.text(W - 20 - (int)strlen(v) * TJ_FONT_W, y + 4, v, it.sel && it.type != HOST && it.type != DO ? HOT : i == s_row ? INK : DIM);
+        c.text(W - 20 - (int)strlen(v) * TJ_FONT_W, y + 4, v, it.sel && it.type != HOST && it.type != DO && it.type != SAVES ? HOT : i == s_row ? INK : DIM);
     }
     const int f = 60 + rows * row + 10;
     static const char* prompts = getenv("TJ_PROMPTS");
@@ -493,7 +498,7 @@ void change(int by)
     }
     const bool profile = s_page == 0 && s_row == G_PROFILE;
     const int n = profile ? PROFILES : it.count;       /* Custom is only ever shown */
-    if (it.type == DO || it.type == PHOTO) { it.sel = (it.sel + by + n) % n; return; }
+    if (it.type == DO || it.type == PHOTO || it.type == SAVES) { it.sel = (it.sel + by + n) % n; return; }
     it.sel = it.sel >= n ? (by > 0 ? 0 : n - 1) : (it.sel + by + n) % n;
     if (it.type != HOST && it.sel) { s_cheated = true; achievements_casual("cheats"); }
     if (it.type == NOCLIP) tj_cheat_noclip(it.sel);
@@ -509,6 +514,30 @@ void change(int by)
     else if (s_row == G_COUNTER || s_row == G_INTRO || s_row == G_HUDSHOW) return;
     profile_from_parts();
     send_graphics();
+}
+
+/* The copies of the save (tj_backup.cpp), newest first; the row starts at the one already asked for. */
+std::vector<tj_backup> s_copies;
+void list_copies()
+{
+    item& it = graphics[G_SAVES];
+    s_copies = tj_backup_list();
+    if (s_copies.size() > COUNT(copies)) s_copies.resize(COUNT(copies));
+    const std::string asked = tj_backup_asked();
+    it.sel = 0;
+    copies[0].name = "None yet";
+    for (size_t i = 0; i < s_copies.size(); i++) {
+        copies[i].name = s_copies[i].label.c_str();
+        if (s_copies[i].name == asked) it.sel = (int)i;
+    }
+    it.count = s_copies.empty() ? 1 : (int)s_copies.size();
+}
+const char* ask_copy()
+{
+    const size_t i = (size_t)graphics[G_SAVES].sel;
+    if (i >= s_copies.size()) return "The first copy is made when the game has saved";
+    if (tj_backup_ask(s_copies[i].name)) return "It comes back when you restart the game. Again: undo";
+    return tj_backup_asked().empty() ? "Not brought back: your save stays as it is" : "That did not work";
 }
 
 /* Cross on a row that does something once. */
@@ -622,7 +651,7 @@ int on_poll(unsigned b, int key)
     if (toggle || (s_open && (hit & CIRCLE))) {
         s_open = !s_open; s_drain = true;
         popup = 0;
-        if (s_open) draw_menu(); else { rsx_vkb_overlay(nullptr, 0, 0, 0, 0); counter = false; save_settings(); }
+        if (s_open) { list_copies(); draw_menu(); } else { rsx_vkb_overlay(nullptr, 0, 0, 0, 0); counter = false; save_settings(); }
     } else if (s_open) {
         unsigned act = hit;
         const unsigned dirs = b & (UP | DOWN | LEFT | RIGHT);
@@ -639,10 +668,12 @@ int on_poll(unsigned b, int key)
             tj_photo_ask(true);
             return 1;
         }
+        const char* told = nullptr;
+        if ((act & CROSS) && s_page != TROPHIES && p.items[s_row].type == SAVES) { told = ask_copy(); act &= ~CROSS; }
         if ((act & CROSS) && do_it()) act &= ~CROSS;
         if (act & (RIGHT | CROSS)) change(1);
         if (act & (L1 | R1)) { s_page = (s_page + ((act & R1) ? 1 : COUNT(pages) - 1)) % COUNT(pages); s_row = 0; }
-        const char* answer = tj_cheat_answer();
+        const char* answer = told ? told : tj_cheat_answer();
         if (answer || (act & (UP | DOWN | LEFT | RIGHT | CROSS | L1 | R1))) draw_menu(answer);
     }
     if (!s_open) {
@@ -809,6 +840,10 @@ void tj_menu_scores_off(void) { s_cheated = s_modded = true; }
 /* Before the pad is initialised. Starts from what the launcher asked for. */
 void tj_menu_init(void)
 {
+    /* First of all, menu or not: a save that was asked for is brought back before the game reads it. */
+    const std::string cheated = cheats_mark();
+    tj_backup_start(getenv("PS3_SAVEDATA_ROOT"), cheated.c_str());
+    std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::seconds(5)); tj_backup_poll(cellSaveData_busy() != 0); } }).detach();
     const char* off = getenv("TJ_MENU");
     if (off && !strcmp(off, "0")) return;
     const char* s = getenv("PS3RECOMP_VK_RENDER_SCALE");
