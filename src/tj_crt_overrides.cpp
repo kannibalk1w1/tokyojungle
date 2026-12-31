@@ -1001,6 +1001,9 @@ void tj_survival_loader_result_trace(ppu_context* ctx, uint32_t return_ea,
         (unsigned long long)ctx->thread_id, (uint32_t)ctx->gpr[1]);
 }
 
+#ifndef _WIN32
+#include "tj_daily.h"
+#endif
 /* TJ_RNG_SEED=<n>: repeatable Survival worlds for benchmarks. Off by default.
  * The game seeds its generators once at boot from the clock's nanoseconds
  * (EU func_001F02B4): a TT800 table shared by every inlined user, and the
@@ -1027,8 +1030,21 @@ static void tj_rng_reseed(ppu_context* ctx, uint32_t seed, uint32_t phase, uint3
 
 static void tj_rng_scene(ppu_context* ctx, uint32_t scene, uint32_t site)
 {
-    static const char* env = getenv("TJ_RNG_SEED");
-    if (!env || site != 0 || ctx->thread_id != 1) return;
+    static const char* env = [] { const char* e = getenv("TJ_RNG_SEED"); return e && *e ? e : nullptr; }();
+    if (site != 0 || ctx->thread_id != 1) return;
+#ifndef _WIN32
+    if (!env) {                         /* daily challenge (tj_daily.cpp) */
+        const uint32_t at = vm_read32(0xA6ED2C);
+        float clock; memcpy(&clock, &at, 4);
+        const uint32_t step = vm_read32(scene + 0x498) << 2 | (vm_read8(scene + 0x504) ? 2 : 0) | (vm_read32(scene + 0x500) != 0);
+        uint32_t k = 0;
+        /* Not while the loading thread builds the city: it draws from the same table, and
+         * a new seed would fall before or after its first number, giving two cities a day. */
+        if (vm_read8(scene + 0x504)) return;
+        if (const uint32_t day = tj_daily_seed(step, clock, &k)) tj_rng_reseed(ctx, day, k ? 1023u : step & 1022u, k);
+    }
+#endif
+    if (!env) return;
     static const uint32_t seed = (uint32_t)strtoul(env, nullptr, 0);
     static uint32_t last = ~0u, n = 0;
     const uint32_t mode = vm_read32(scene + 0x490), state = vm_read32(scene + 0x498);

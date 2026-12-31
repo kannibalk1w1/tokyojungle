@@ -379,7 +379,7 @@ add_executable(tokyojungle
     ${GENERATED_SOURCES}
 )
 if(NOT WIN32)
-    target_sources(tokyojungle PRIVATE src/tj_menu.cpp src/tj_cheats.cpp src/tj_photo.cpp src/tj_backup.cpp src/tj_trophies.cpp src/tj_mods.cpp src/tj_gpu_clock.cpp)   # in-game settings menu (SDL pad hook)
+    target_sources(tokyojungle PRIVATE src/tj_menu.cpp src/tj_cheats.cpp src/tj_photo.cpp src/tj_backup.cpp src/tj_daily.cpp src/tj_trophies.cpp src/tj_mods.cpp src/tj_gpu_clock.cpp)   # in-game settings menu (SDL pad hook)
     set(TJ_VERSION "0.0.0" CACHE STRING "Version reported to RecompLauncher")
     set_property(SOURCE src/tj_menu.cpp APPEND PROPERTY COMPILE_DEFINITIONS "TJ_VERSION=\"${TJ_VERSION}\"")
     # Trophies in RecompLauncher (Recomp Achievements); does nothing when started without it.

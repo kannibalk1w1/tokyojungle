@@ -21,6 +21,7 @@
 #include "tj_cheats.h"
 #include "tj_photo.h"
 #include "tj_backup.h"
+#include "tj_daily.h"
 #ifdef TJ_RECOMP_ACHIEVEMENTS
 #include <rl_achievements.h>
 #endif
@@ -158,15 +159,19 @@ item developer[] = {
     SWITCH("No chapter titles", "", 0xC0408F),
     SWITCH("Freeze populations", "Animal numbers stop changing", 0xC0408D),
 };
+item runs[] = {
+    PICK("Daily challenge", "", HOST, 0, off_on),        /* its help is today's result */
+};
 struct page { const char* title; item* items; int count; };
 page pages[] = {
     { "Settings", graphics, COUNT(graphics) },
+    { "Runs", runs, COUNT(runs) },
     { "Buttons", buttons, COUNT(buttons) },
     { "Cheats", cheats, COUNT(cheats) },
     { "Developer", developer, COUNT(developer) },
     { "Trophies", nullptr, 0 },          /* rows come from the game's trophy pack */
 };
-enum { BUTTONS = 1, CHEATS, DEVELOPER, TROPHIES };
+enum { RUNS = 1, BUTTONS, CHEATS, DEVELOPER, TROPHIES };
 
 const uint32_t PLAYER = 0x3D0920;     /* pointer to player one's animal */
 
@@ -264,7 +269,8 @@ void draw_menu(const char* answer = nullptr)
     const bool deck = prompts && !strcmp(prompts, "deck");
     if (s_page != TROPHIES) {
         char help[96]; snprintf(help, sizeof help, p.items[s_row].help, deck ? "A" : "Cross");     /* only rows of DO have a %s */
-        c.text(20, f, answer ? answer : help, answer ? HOT : INK);
+        const std::string daily = s_page == RUNS ? tj_daily_line() : "";
+        c.text(20, f, answer ? answer : daily.empty() ? help : daily.c_str(), answer ? HOT : INK);
     }
     else if (!p.count) c.text(20, f, "The game's trophy pack was not found", INK);
     else {
@@ -309,6 +315,13 @@ void draw_popup(const tj_trophy& t)
     if (tj_trophy_icon(t.id, ICON, icon)) c.picture(8, 8, ICON, icon.data());
     c.text(ICON + 20, 20, t.name.c_str(), INK);
     c.text(ICON + 20, 52, line, HOT);
+    c.show(1280 - c.w - 24, 24);
+}
+void draw_news(const std::string& first, const std::string& second)
+{
+    canvas c(24 + (int)(first.size() > second.size() ? first.size() : second.size()) * TJ_FONT_W, 72, PAPER);
+    c.text(12, 10, first.c_str(), INK);
+    c.text(12, 38, second.c_str(), HOT);
     c.show(1280 - c.w - 24, 24);
 }
 std::atomic<uint32_t> s_new_trophies[4];        /* set by the guest, shown by the pad thread */
@@ -425,7 +438,8 @@ void scores_frame(uint32_t mode)
             fprintf(stderr, "[TJ-SCORE] cheats were used: %u not kept on the game's board %u (survived %.0f s, played %.0f s)\n", score, i, survived, played);
             continue;
         }
-        if (fresh && i >= SINGLE && score <= 0x7FFFFFFFu) {
+        /* A day's world can be learnt by trying again, so it stays off the all-time rankings. */
+        if (fresh && i >= SINGLE && score <= 0x7FFFFFFFu && !tj_daily_run()) {
             rl_ach_lboard(1 + i - SINGLE, (int32_t)score);
             fprintf(stderr, "[TJ-SCORE] new best on board %u: %u (survived %.0f s, played %.0f s)\n", 1 + i - SINGLE, score, survived, played);
         }
@@ -680,6 +694,8 @@ int on_poll(unsigned b, int key)
         if (popup && t >= popup) { popup = 0; rsx_vkb_overlay(nullptr, 0, 0, 0, 0); counter = false; }
         if (!popup)
             if (const tj_trophy* won = next_trophy()) { draw_popup(*won); popup = t + 6000; }
+        std::string first, second;
+        if (!popup && tj_daily_news(first, second)) { draw_news(first, second); popup = t + 10000; }
         const bool want = graphics[G_COUNTER].sel != 0;
         if (popup) ;                                    /* the counter waits its turn */
         else if (want && (!counter || t - counted >= 500)) { draw_counter(); counted = t; }
@@ -795,6 +811,12 @@ void tj_menu_guest_frame(uint32_t mode)
     poke_poll();
     achievements_frame();
     scores_frame(mode);
+    {
+        const uint32_t clock = vm_read32(0xA6ED2C), survived = vm_read32(0xA92FF0 + 0x187C);
+        float at, lived; memcpy(&at, &clock, 4); memcpy(&lived, &survived, 4);
+        tj_daily_want(runs[0].sel != 0);
+        tj_daily_frame(mode, vm_read32(0xBCB738), at, vm_read32(0xA6ED20) != 0, lived, vm_read32(0xA92FF0 + 0x1878), s_cheated);
+    }
     hud_frame(mode);
     tj_cheats_frame(mode);
     tj_photo_update(mode);
@@ -844,6 +866,8 @@ void tj_menu_init(void)
     const std::string cheated = cheats_mark();
     tj_backup_start(getenv("PS3_SAVEDATA_ROOT"), cheated.c_str());
     std::thread([] { for (;;) { std::this_thread::sleep_for(std::chrono::seconds(5)); tj_backup_poll(cellSaveData_busy() != 0); } }).detach();
+    if (const std::string own = settings_path(); !own.empty()) tj_daily_start(own.substr(0, own.rfind('/') + 1) + "daily-scores.txt");
+    if (const char* daily = getenv("TJ_DAILY")) runs[0].sel = !strcmp(daily, "1");
     const char* off = getenv("TJ_MENU");
     if (off && !strcmp(off, "0")) return;
     const char* s = getenv("PS3RECOMP_VK_RENDER_SCALE");
