@@ -62,6 +62,8 @@ int main(){
   {sim r;r.go(600,.40f);printf("  light scene: %d MHz\n",saver::MHZ[r.s.at]);ck("light scene: well down, never late",saver::MHZ[r.s.at]<=2000&&!r.late);int f=r.flips;r.go(600,.40f);ck("... and stays there",r.flips==f);}
   {sim r;r.go(600,.62f);printf("  busy scene: %d MHz\n",saver::MHZ[r.s.at]);ck("busy scene: not below what it needs",!r.late&&saver::MHZ[r.s.at]>=2600);}
   {sim r;r.go(600,.35f);r.go(20,.70f);printf("  into a busy scene: %d late tenths, %d MHz\n",r.late,saver::MHZ[r.s.at]);ck("into a busy scene: up within half a second",r.late<=4);r.go(200,.70f);ck("... no more late frames",r.late<=4);}
+  {sim r;r.go(60,.50f);r.go(1,.80f);int m=r.s.at;r.go(100,.50f);ck("one late frame: no long memory",m>=0&&r.s.at>=1&&r.s.deepest==saver::STEPS-1);}
+  {sim r;r.go(60,.40f);int most=0;for(int k=0;k<40;k++){r.go(1,1.2f);r.go(60,.40f);most+=r.s.at>=1;}printf("  a hitch every six seconds: limited %d of 40\n",most);ck("a hitch every six seconds: still saves",most>=30);}
   {sim r;r.go(600,.35f);r.go(3,-1);ck("loading: no limit",r.s.at==0);}
   {sim r;r.go(600,.35f);r.go(1,.35f,false);ck("not while the full clock is wanted",r.s.at==0);}
  }

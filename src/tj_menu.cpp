@@ -67,6 +67,7 @@ const choice profiles[] = { { "Quality", 0 }, { "Balanced", 0 }, { "Performance"
 const choice scales[]   = { { "1x (720p)", 1 }, { "2x (1440p)", 2 }, { "3x (2160p)", 3 }, { "4x (2880p)", 4 } };
 const choice rates[]    = { { "Locked 30 fps", 30 }, { "60 fps", 60 } };
 const choice huds[]     = { { "Original", 0 }, { "Screen edges", 1 } };
+const choice hudshows[] = { { "Always", 0 }, { "When needed", 1 }, { "Off", 2 } };
 const choice hudsizes[] = { { "100%", 100 }, { "85%", 85 }, { "70%", 70 } };
 const choice rumbles[]  = { { "Off", 0 }, { "Original", 100 }, { "Strong", 180 } };
 const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 } };
@@ -74,7 +75,7 @@ const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 }
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
 #define PICK(label, help, type, ea, list) { label, help, type, ea, list, COUNT(list), {0}, 0, 0 }
 
-enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUD, G_HUDSIZE, G_RUMBLE, G_INTRO, G_COUNTER, G_CLOCK };
+enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUDSHOW, G_HUD, G_HUDSIZE, G_RUMBLE, G_INTRO, G_COUNTER, G_CLOCK };
 item graphics[] = {
     PICK("Profile", "3x/30, 2x/30, 1x/60 or, to save battery, 1x/30", HOST, 0, profiles),
     PICK("Render scale", "Higher is sharper and slower", HOST, 0, scales),
@@ -82,6 +83,7 @@ item graphics[] = {
     PICK("Smooth edges (FXAA)", "Best at 1x; higher scales do without", HOST, 0, off_on),
     PICK("Sharper upscaling (FSR)", "For a 1080p or larger screen; costs about 8 fps on a Deck", HOST, 0, off_on),
     PICK("Fill the screen", "On a screen that is not 16:9: shows more of the city", HOST, 0, off_on),
+    PICK("HUD", "When needed: slides away, back when hurt, hungry or on D-pad", HOST, 0, hudshows),
     PICK("HUD position", "Bars, time line and minimap, in play", HOST, 0, huds),
     PICK("HUD size", "Of the bars, time line and minimap", HOST, 0, hudsizes),
     PICK("Rumble", "Strong uses both motors, and longer", HOST, 0, rumbles),
@@ -406,13 +408,13 @@ void change(int by)
     else if (s_row == G_HUD || s_row == G_HUDSIZE) { send_hud(); return; }
     else if (s_row == G_RUMBLE) { cellPadSetRumbleStrength((int)rumbles[it.sel].value, 1); return; }
     else if (s_row == G_CLOCK) { tj_gpu_clock_set(it.sel); return; }
-    else if (s_row == G_COUNTER || s_row == G_INTRO) return;
+    else if (s_row == G_COUNTER || s_row == G_INTRO || s_row == G_HUDSHOW) return;
     profile_from_parts();
     send_graphics();
 }
 
 /* ---- saved settings ------------------------------------------------------ */
-int s_launch[3], s_saved[11];       /* scale, rate, FXAA as launched; the same, the counter, FSR, fill, clock, HUD, rumble and logos as saved */
+int s_launch[3], s_saved[12];       /* scale, rate, FXAA as launched; the same, the counter, FSR, fill, clock, HUD, rumble, logos and showing the HUD as saved */
 std::string settings_path()
 {
     if (const char* p = getenv("TJ_MENU_FILE")) return p;
@@ -423,24 +425,24 @@ std::string settings_path()
     const size_t cut = s.rfind('/');
     return (cut == std::string::npos ? std::string(".") : s.substr(0, cut)) + "/menu-settings.txt";
 }
-void current(int out[11])
+void current(int out[12])
 {
     out[0] = graphics[G_SCALE].sel; out[1] = graphics[G_RATE].sel;
     out[2] = graphics[G_FXAA].sel;  out[3] = graphics[G_COUNTER].sel;
     out[4] = graphics[G_FSR].sel;     out[5] = graphics[G_WIDE].sel;
     out[6] = graphics[G_CLOCK].sel;
     out[7] = graphics[G_HUD].sel;     out[8] = graphics[G_HUDSIZE].sel;
-    out[9] = graphics[G_RUMBLE].sel;  out[10] = graphics[G_INTRO].sel;
+    out[9] = graphics[G_RUMBLE].sel;  out[10] = graphics[G_INTRO].sel;  out[11] = graphics[G_HUDSHOW].sel;
 }
 void save_settings()
 {
-    int v[11]; current(v);
+    int v[12]; current(v);
     if (!memcmp(v, s_saved, sizeof v)) return;
     const std::string path = settings_path(), temp = path + ".tmp";
     FILE* f = path.empty() ? nullptr : fopen(temp.c_str(), "w");
     if (!f) return;
-    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\nhud %d %d\nrumble %d\nskiplogos %d\n",
-                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]) > 0;
+    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\nhud %d %d\nrumble %d\nskiplogos %d\nhudshow %d\n",
+                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]) > 0;
     if (fclose(f) || !ok || rename(temp.c_str(), path.c_str())) remove(temp.c_str());
     else memcpy(s_saved, v, sizeof v);
 }
@@ -452,14 +454,15 @@ void load_settings()
     int l[3], scale, rate, fxaa, counter, fsr = graphics[G_FSR].sel, fill = graphics[G_WIDE].sel,    /* not in files from before 0.1.2 */
         hud = 0, hudsize = 0,    /* 0.1.8 */
         rumble = graphics[G_RUMBLE].sel,    /* 0.1.9 */
-        logos = graphics[G_INTRO].sel,
+        logos = graphics[G_INTRO].sel, show = graphics[G_HUDSHOW].sel,
         clock = graphics[G_CLOCK].sel;                                                                                    /* 0.1.6 */
-    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d hud %d %d rumble %d skiplogos %d",
-                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock, &hud, &hudsize, &rumble, &logos);
+    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d hud %d %d rumble %d skiplogos %d hudshow %d",
+                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock, &hud, &hudsize, &rumble, &logos, &show);
     fclose(f);
     if (n < 7 || scale < 1 || scale > 4) return;
     graphics[G_COUNTER].sel = counter != 0;
     graphics[G_CLOCK].sel = clock != 0;
+    if (n >= 15 && show >= 0 && show < COUNT(hudshows)) graphics[G_HUDSHOW].sel = show;
     if (n >= 14) graphics[G_INTRO].sel = logos != 0;
     if (n >= 13 && rumble >= 0 && rumble < COUNT(rumbles)) graphics[G_RUMBLE].sel = rumble;
     if (n >= 12) {
@@ -484,10 +487,12 @@ void load_settings()
     fprintf(stderr, "[TJ-MENU] saved settings: %dx, %d fps, FXAA %s\n", scale, rate ? 60 : 30, fxaa ? "on" : "off");
 }
 
+std::atomic<unsigned> s_buttons;       /* held now, for the guest's thread */
 int on_poll(unsigned b, int key)
 {
     static unsigned prev; static int prev_key; static uint64_t repeat, counted, popup; static bool counter;
     const unsigned hit = b & ~prev;
+    s_buttons = b;
     const bool toggle = ((b & (L3 | R3)) == (L3 | R3) && (prev & (L3 | R3)) != (L3 | R3)) || (key && !prev_key);
     prev = b; prev_key = key;
     const uint64_t t = now_ms();
@@ -591,12 +596,43 @@ void tj_menu_boot_pokes(void)
     }
 }
 
+static float guest_float(uint32_t ea) { const uint32_t v = vm_read32(ea); float f; memcpy(&f, &v, 4); return f; }
+
+/* The bars, time line and minimap slide off the screen when they are not wanted. "When needed" brings them back for
+ * a few seconds: at the start, when life is lost or a meal or medicine helps, on the D-pad, and for as long as
+ * life or hunger is below a third. */
+static void hud_frame(uint32_t mode)
+{
+    static uint64_t shown, last; static float life, food; static uint32_t who; static float away;
+    const int how = graphics[G_HUDSHOW].sel;
+    const uint64_t t = now_ms();
+    bool want = how == 0;
+    if (how == 1) {
+        const uint32_t pc = mode == 2 ? vm_read32(PLAYER) : 0;
+        if (!pc) shown = t;
+        else {
+            const float l = guest_float(pc + 0x108), f = guest_float(pc + 0x188);
+            if (pc != who || l < life - 0.01f || l > life + 1 || f > food + 0.5f || l < guest_float(pc + 0x110) / 3 ||
+                f < guest_float(pc + 0x190) / 3 || (s_buttons & (UP | DOWN | LEFT | RIGHT | SELECT)))
+                shown = t;
+            who = pc; life = l; food = f;
+        }
+        want = t - shown < 6000;
+    }
+    const float step = last && t - last < 100 ? (float)(t - last) / 350 : 1;
+    last = t;
+    away += want ? -step : step;
+    away = away < 0 ? 0 : away > 1 ? 1 : away;
+    rsx_vkb_request_hud_away((int)(away * away * 1000));
+}
+
 /* Guest main thread, once a frame. */
 void tj_menu_guest_frame(uint32_t mode)
 {
     poke_poll();
     achievements_frame();
     scores_frame(mode);
+    hud_frame(mode);
     /* Screens that lay 3D out to fit flat pictures stay 16:9: the animal choice
      * (mode 0) and the pause screens (map, Dress Up). */
     rsx_vkb_hold_shape(mode == 0 || vm_read32(0xBB2164) == 3);
@@ -649,6 +685,8 @@ void tj_menu_init(void)
     graphics[G_FSR].sel = fsr && !strcmp(fsr, "1");
     const char* wide = getenv("PS3RECOMP_VK_WIDE");
     graphics[G_WIDE].sel = wide && !strcmp(wide, "1");
+    const char* show = getenv("TJ_HUD_SHOW");
+    for (int i = 0; show && i < COUNT(hudshows); i++) if (atoi(show) == i) graphics[G_HUDSHOW].sel = i;
     const char* edges = getenv("PS3RECOMP_VK_HUD_EDGES");
     graphics[G_HUD].sel = edges && !strcmp(edges, "1");
     const char* size = getenv("PS3RECOMP_VK_HUD_SIZE");

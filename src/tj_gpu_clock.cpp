@@ -157,8 +157,9 @@ struct saver {
     static constexpr int MHZ[STEPS] = { 3500, 2800, 2600, 2400, 2200, 2000, 1800, 1600, 1400 };
     int at = 0;                         /* step in use */
     int hold = 0, close = 0, none = 0;  /* tenths: until it may go down again; with frames nearly late; without any */
-    int late = 0, late_at = 0;          /* tenths left in which a second late frame counts, and the step of the first */
+    int late = 0, lates = 0, late_at = 0;   /* tenths left in which late frames count together; how many; the lowest step */
     int deepest = STEPS - 1, wary = 0;  /* late frames came with a lower clock than this: not again for so long */
+    int again_for = 300;                /* that long; doubled each time, up to five minutes */
     float seen[15] = {}; int n = 0;     /* since the last change */
 
     bool set(int to, int wait)
@@ -177,12 +178,18 @@ struct saver {
         none = share < 0 ? none + 1 : 0;
         if (!on || none >= 3) return set(0, 10);        /* loading: as fast as it goes */
         if (none) return false;
+        if (share >= 2.5f) return at > 1 ? set(1, 10) : set(at, 10);    /* something is being loaded: no sign of a low clock */
         if (share >= 0.97f) {
-            /* One late frame now and then comes at any clock. Two within ten seconds: this one is too low. */
-            const bool again = late > 0 && at > 0;
-            if (again) { deepest = (at > late_at ? at : late_at) - 1; if (deepest < 0) deepest = 0; wary = 300; }
-            late = again ? 0 : 100; late_at = at;
-            return set(again ? at - 3 : at - 1, 20);
+            /* One late frame now and then comes at any clock. Two within ten seconds: this one is too low, but the
+             * first step only after five, as it is hardly slower than no limit and saves the most. */
+            if (!late) { lates = 0; late = 100; }
+            lates++;
+            if (at > late_at || lates == 1) late_at = at;
+            if (lates < (at == 1 ? 5 : 2)) return at > 1 ? set(at - 1, 20) : set(at, 20);
+            if (at > 1) { deepest = late_at > 1 ? late_at - 1 : 1; wary = again_for; if (again_for < 3000) again_for *= 2; }
+            else if (at) { deepest = 0; wary = 150; }
+            lates = late = 0;
+            return set(at > 4 ? at - 3 : at > 1 ? 1 : 0, 20);
         }
         close = share >= 0.90f ? close + 1 : 0;
         if (close >= 2 && at) return set(at - 1, 15);
@@ -191,7 +198,7 @@ struct saver {
         float a = 0, b = 0;                             /* the two longest: a single one may be a hitch of its own */
         for (float v : seen) { if (v > a) { b = a; a = v; } else if (v > b) b = v; }
         const float now = at ? (float)MHZ[at] : 2800;
-        if (b * now / (float)MHZ[at + 1] >= 0.82f) return false;
+        if (b * now / (float)MHZ[at + 1] >= 0.74f) return false;
         return set(at + 1, 0);
     }
 };
