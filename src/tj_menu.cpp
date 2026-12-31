@@ -68,7 +68,7 @@ const choice scales[]   = { { "1x (720p)", 1 }, { "2x (1440p)", 2 }, { "3x (2160
 const choice rates[]    = { { "Locked 30 fps", 30 }, { "60 fps", 60 } };
 const choice huds[]     = { { "Original", 0 }, { "Screen edges", 1 } };
 const choice hudsizes[] = { { "100%", 100 }, { "85%", 85 }, { "70%", 70 } };
-const choice rumbles[]  = { { "Off", 0 }, { "Original", 100 }, { "Strong", 180 }, { "Maximum", 255 } };
+const choice rumbles[]  = { { "Off", 0 }, { "Original", 100 }, { "Strong", 180 } };
 const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 } };
 
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
@@ -84,7 +84,7 @@ item graphics[] = {
     PICK("Fill the screen", "On a screen that is not 16:9: shows more of the city", HOST, 0, off_on),
     PICK("HUD position", "Bars, time line and minimap, in play", HOST, 0, huds),
     PICK("HUD size", "Of the bars, time line and minimap", HOST, 0, hudsizes),
-    PICK("Rumble", "The game itself uses 40% of full strength", HOST, 0, rumbles),
+    PICK("Rumble", "Strong uses both motors, and longer", HOST, 0, rumbles),
     PICK("Show frame rate", "", HOST, 0, off_on),
     PICK("Full speed in busy scenes", "Raises the graphics clock when needed; uses more battery", HOST, 0, off_on),    /* a Deck only */
 };
