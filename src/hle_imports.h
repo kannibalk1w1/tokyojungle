@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include "ppu_thread_exit_signal.h"
 #include "sys_ppu_thread.h"
@@ -450,7 +451,14 @@ static void hle_sysutil_get_param_int(ppu_context* ctx) {
     uint32_t val_ea = (uint32_t)ctx->gpr[4];
     int32_t val = 0;
     switch (id) {
-        case 0x101: val = 1; break;  // CELL_SYSUTIL_SYSTEMPARAM_ID_LANG (English)
+        case 0x101: {  // CELL_SYSUTIL_SYSTEMPARAM_ID_LANG
+            // PS3_SYSTEM_LANGUAGE=<0..19>: CELL_SYSUTIL_LANG_* (the AppImage's AppRun
+            // exports it from launcher.ini, and ps3recomp's cellSysutil.c already reads it).
+            val = 1;  // CELL_SYSUTIL_LANG_ENGLISH_US (default)
+            const char* lang = getenv("PS3_SYSTEM_LANGUAGE");
+            if (lang && *lang >= '0' && *lang <= '9' && atoi(lang) <= 19) val = atoi(lang);
+            break;
+        }
         case 0x102: val = 0; break;  // CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN
         default: break;
     }
