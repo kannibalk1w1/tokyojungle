@@ -41,6 +41,9 @@ int main(){
  {run r;r.go(20,450,1,1);r.go(240,750,.83f,.975f);printf("  up after %.1f s\n",(r.at_up-20)*.5);ck("busy scene: up once and stays",r.ups==1&&r.flips==1&&r.at_up<26);r.go(60,450,1,1);ck("... and given back",!r.g.up&&r.flips==2);}
  {run r;r.go(200,560,.94f,.985f,.05f);ck("dips that come and go",r.ups<=2&&r.full>150);printf("  %d ups, full %d of 200\n",r.ups,r.full);}
  {run r;r.go(400,325,.86f,.88f);printf("  %d ups, %.0f%% of the time full\n",r.ups,r.full/4.0);ck("clock does not help: mostly left alone",r.full<60);}
+ {run r;r.go(20,450,1,1);r.go(240,760,.78f,.86f);ck("very busy, 47 to 52 fps: kept",r.ups==1&&r.flips==1);}
+ {run r;r.go(20,450,1,1);r.go(240,1100,.40f,.46f);ck("far too busy, 24 to 28 fps: kept",r.ups==1&&r.flips==1);}
+ {run r;r.go(20,450,1,1);r.go(10,600,.80f,.95f);r.go(100,900,.66f,.80f);ck("walking into a busier place: kept",r.ups==1&&r.flips==1);}
  {run r;r.go(20,325,.86f,.88f);r.go(60,750,.83f,.97f);ck("... but a busier scene still asks",r.g.up);}
  {run r;r.go(30,750,.83f,.97f);r.go(1,750,.83f,.97f,0,false);ck("switched off in the menu",!r.g.up);r.go(50,750,.83f,.97f,0,false);ck("... stays off",r.ups==1);}
  {run r;for(int k=0;k<20;k++){r.go(20,750,.83f,.97f);r.go(20,450,1,1);}printf("  %d flips in 400 s\n",r.flips);ck("walking in and out does not flap",r.flips<14);}

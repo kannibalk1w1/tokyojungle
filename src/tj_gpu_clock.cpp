@@ -91,7 +91,9 @@ void tell(const char* word)
 struct governor {
     bool up = false;
     float share = 1;                    /* the frame rate's share, over the last seconds */
-    float before = 1, at = 0;           /* that share, and the draws a frame, when the clock was raised */
+    float last[4] = { 1, 1, 1, 1 };     /* the last two seconds, without the limit below: how slow it really is */
+    int n = 0;
+    float before = 1, at = 0;           /* that, and the draws a frame, when the clock was raised */
     int held = 0, light = 0, quiet = 16;/* half seconds: since it was raised, with clearly less to draw, until then */
     int late = 0;                       /* half seconds with frames coming late */
     int since = 1000;                   /* ... and since it was given back */
@@ -100,14 +102,18 @@ struct governor {
     bool step(bool on, float load, float now)       /* true: `up` changed */
     {
         share += ((now > 0.87f ? now : 0.87f) - share) * 0.25f;     /* limited, so that a single hitch does not count */
+        last[n++ % 4] = now;
+        const float real = (last[0] + last[1] + last[2] + last[3]) / 4;
         if (vain_for) vain_for--;
         if (since < 1000) since++;
         if (up) {
             held++;
             light = load < at * 0.8f ? light + 1 : 0;
-            /* After 6 s: slow for another reason, such as the processor? */
-            const bool help = share >= 0.965f || share >= before + 0.018f;
-            if (held == 12 && !help) { vain = load; vain_for = 120; }
+            /* After 8 s: slow for another reason, such as the processor? Not to be told when there is more to draw
+             * than before. (Up to 0.1.7 this looked at `share`, which ends at 0.87: below 52 fps every gain, also
+             * 48 to 58 fps, counted as none.) */
+            const bool help = share >= 0.965f || real >= before + 0.024f || load > at * 1.1f;
+            if (held == 16 && !help) { vain = load; vain_for = 120; }
             else if (on && light < quiet) return false;
             up = false; since = 0; share = 1;
             return true;
@@ -116,7 +122,7 @@ struct governor {
         late = share < 0.965f ? late + 1 : 0;
         if (!on || late < 5 || (vain_for && load < vain * 1.2f)) return false;
         quiet = since < 60 ? (quiet < 120 ? quiet * 2 : 120) : 16;      /* needed again soon: keep it for longer */
-        before = share; at = load; held = light = late = 0; up = true;
+        before = real; at = load; held = light = late = 0; up = true;
         return true;
     }
 };
