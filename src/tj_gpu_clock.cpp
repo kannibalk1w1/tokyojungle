@@ -121,7 +121,8 @@ struct governor {
     int since = 1000;                   /* ... and since it was given back */
     float vain = 0; int vain_for = 0;   /* it did not help with this many draws: not again for a while */
 
-    bool step(bool on, float load, float now)       /* true: `up` changed */
+    /* `work`: the longest frame of this half second, as a share of the time there is for one; below 0: none known */
+    bool step(bool on, float load, float now, float work = -1)      /* true: `up` changed */
     {
         share += ((now > 0.87f ? now : 0.87f) - share) * 0.25f;     /* limited, so that a single hitch does not count */
         last[n++ % 4] = now;
@@ -130,7 +131,9 @@ struct governor {
         if (since < 1000) since++;
         if (up) {
             held++;
-            light = load < at * 0.8f ? light + 1 : 0;
+            /* Fewer draws, or frames that would also be done in time at the automatic 1040 MHz. (Up to 0.1.8 only the
+             * draws: 4 W for nothing in a place with as many draws but little else to do.) */
+            light = load < at * 0.8f || (work >= 0 && work < 0.58f) ? light + 1 : 0;
             /* After 8 s: slow for another reason, such as the processor? Not to be told when there is more to draw
              * than before. (Up to 0.1.7 this looked at `share`, which ends at 0.87: below 52 fps every gain, also
              * 48 to 58 fps, counted as none.) */
@@ -299,7 +302,7 @@ void* watch(void*)
     governor g; machine m; saver c;
     uint32_t seen = 0, times[64]; float longest = 0, sum = 0; int frames = 0;
     for (int said = 1; s_pipe >= 0; said++) {
-        float load = 0;                                 /* draws a frame, over half a second */
+        float load = 0, work = -1;                      /* draws a frame, over half a second; its longest frame */
         for (int i = 0; i < 5; i++) {
             const timespec tenth = { 0, 100000000 }; nanosleep(&tenth, nullptr);
             load += (float)rsx_vkb_guest_draws() / 5;
@@ -313,11 +316,12 @@ void* watch(void*)
                 sum += v; frames++;
             }
             if (share > longest) longest = share;
+            if (share > work) work = share;
             if (c.step(saving && !g.up, share)) tell(("cpu " + std::to_string(saver::MHZ[c.at]) + "\n").c_str());
             if (saving) cellSpursHostSetSpin(!c.at);    /* waits may poll only while the processor has no limit: 0.7 W */
         }
         const float fps = rsx_vkb_fps(), target = (float)tj_gpu_clock_target();
-        const bool changed = g.step(s_on, load, fps < target ? fps / target : 1.0f);
+        const bool changed = g.step(s_on, load, fps < target ? fps / target : 1.0f, work);
         if (changed) {
             tell(g.up ? "up\n" : "auto\n");
             stay_awake(g.up);
