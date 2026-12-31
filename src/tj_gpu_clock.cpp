@@ -42,6 +42,7 @@ static std::atomic<int> s_on;
 #include <unistd.h>
 #include "recomp_bridge.h"
 #include "rsx_vk_bridge.h"
+extern "C" void cellSpursHostSetSpin(int on);
 
 int tj_present_frame_times(uint32_t* seen, uint32_t out[64]);       /* tj_present.cpp */
 
@@ -313,6 +314,7 @@ void* watch(void*)
             }
             if (share > longest) longest = share;
             if (c.step(saving && !g.up, share)) tell(("cpu " + std::to_string(saver::MHZ[c.at]) + "\n").c_str());
+            if (saving) cellSpursHostSetSpin(!c.at);    /* waits may poll only while the processor has no limit: 0.7 W */
         }
         const float fps = rsx_vkb_fps(), target = (float)tj_gpu_clock_target();
         const bool changed = g.step(s_on, load, fps < target ? fps / target : 1.0f);
