@@ -7,6 +7,7 @@
  * Only cameras that draw the whole frame: not those that draw into a picture.
  */
 #include "recomp_bridge.h"
+#include "tj_photo.h"
 
 #include <stdint.h>
 #ifdef TJ_ENABLE_VULKAN_BRIDGE
@@ -17,7 +18,10 @@ void tj_camera_shape(uint32_t camera, double* across, double* up)
 {
 #ifdef TJ_ENABLE_VULKAN_BRIDGE
     const double shape = rsx_vkb_shape();
-    if (shape == 1.0 || vm_read32(camera + 0x8) != 1280 || vm_read32(camera + 0xC) != 720) return;
+    if (vm_read32(camera + 0x8) != 1280 || vm_read32(camera + 0xC) != 720) return;
+    const double zoom = tj_photo_zoom();
+    if (zoom != 1.0) { *across = (float)(*across * zoom); *up = (float)(*up * zoom); }
+    if (shape == 1.0) return;
     if (shape > 1.0) *across = (float)(*across / shape);
     else *up = (float)(*up * shape);
 #else

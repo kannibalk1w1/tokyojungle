@@ -359,7 +359,23 @@ NOCLIP_SITE = (
         "        { extern bool tj_cheat_moves(uint32_t);",
         "          if (tj_cheat_moves((uint32_t)ctx->gpr[3])) return; }",
     ))
-NOCLIP_MARK = NOCLIP_SITE[3]
+
+# Photo mode (src/tj_photo.cpp): the developers' free camera (state 14) gets
+# our steering in place of its own. Before its stack frame is made.
+PHOTO_SITE = (
+    "000CF218", b"vm_write64(ctx->gpr[1] + -0x1C0, ctx->gpr[1]); ctx->gpr[1] += -0x1C0;", True,
+    "tj-photo-frame", (
+        "        { extern void tj_photo_frame(); tj_photo_frame(); return; }",
+    ))
+
+# "Blurred background" off: func_00018C2C ends a frame's picture, and skips the
+# depth of field when r20 (the collision view) is set.
+BLUR_SITE = (
+    "00018C2C", b"ctx->gpr[20] = vm_read8(ctx->gpr[8] + -0x2908);", False,
+    "tj-photo-sharp", (
+        "        { extern bool tj_photo_sharp(); if (tj_photo_sharp()) ctx->gpr[20] = 1; }",
+    ))
+MORE_SITES = (NOCLIP_SITE, PHOTO_SITE, BLUR_SITE)
 
 
 def patch_site_file(path, site):
@@ -847,7 +863,7 @@ def place_for_input(ident):
     Returns {hook key: reason} for diagnostic seams the input declares
     unplaced. Any other address outside a verified band raises."""
     global HEAP_PATCHES, VRFIZ_PATCHES, FADE_TRACE_SITES, GEOMETRY_PRODUCER_SITES
-    global PROMPT_TEXT_SITE, CAMERA_SITE, RANKING_OFFER_SITE, TEXT_COPY_SITE, NOCLIP_SITE
+    global PROMPT_TEXT_SITE, CAMERA_SITE, RANKING_OFFER_SITE, TEXT_COPY_SITE, MORE_SITES
     identity.activate(ident)
     if ident.is_reference:
         return {}
@@ -872,7 +888,7 @@ def place_for_input(ident):
     CAMERA_SITE = (ident.hex(CAMERA_SITE[0]),) + CAMERA_SITE[1:]
     RANKING_OFFER_SITE = (ident.hex(RANKING_OFFER_SITE[0]),) + RANKING_OFFER_SITE[1:]
     TEXT_COPY_SITE = (ident.hex(TEXT_COPY_SITE[0]),) + TEXT_COPY_SITE[1:]
-    NOCLIP_SITE = (ident.hex(NOCLIP_SITE[0]),) + NOCLIP_SITE[1:]
+    MORE_SITES = tuple((ident.hex(site[0]),) + site[1:] for site in MORE_SITES)
     return unplaced
 
 
@@ -1010,13 +1026,13 @@ def patch_all():
             done.add(MLAA_SKIP_ADDR)
         if patch_prompt_text_file(path):
             done.add(PROMPT_TEXT_MARK)
-        for site in (CAMERA_SITE, RANKING_OFFER_SITE, TEXT_COPY_SITE, NOCLIP_SITE):
+        for site in (CAMERA_SITE, RANKING_OFFER_SITE, TEXT_COPY_SITE) + MORE_SITES:
             if patch_site_file(path, site):
                 done.add(site[3])
     want = set(CRT_SKIPS) | set(HEAP_PATCHES) | set(VRFIZ_PATCHES) | set(GEOMETRY_PRODUCER_SITES) | {TASK_WAKE_ADDR, TASK_SIGNAL_ADDR, COMPLETION_WAIT_ADDR, SCENE_STATE_ADDR,
         FADE_STATE_ADDR, NO_MEDIA_COMPLETE_ADDR, TITLE_STATE_ADDR,
         TITLE_GATE_SCENE_KEY, TITLE_GATE_INPUT_KEY, MAIN_MENU_GATE_KEY, MLAA_SKIP_ADDR,
-        PROMPT_TEXT_MARK, CAMERA_MARK, RANKING_OFFER_MARK, TEXT_COPY_MARK, NOCLIP_MARK}
+        PROMPT_TEXT_MARK, CAMERA_MARK, RANKING_OFFER_MARK, TEXT_COPY_MARK} | {site[3] for site in MORE_SITES}
     want -= set(unplaced)
     print("post_lift: %d/%d patches; vector-minmax-be %d patches" %
           (len(done), len(want), vector_minmax_changed))

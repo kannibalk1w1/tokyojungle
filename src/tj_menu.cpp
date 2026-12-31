@@ -19,6 +19,7 @@
 #include "tj_trophies.h"
 #include "tj_gpu_clock.h"
 #include "tj_cheats.h"
+#include "tj_photo.h"
 #ifdef TJ_RECOMP_ACHIEVEMENTS
 #include <rl_achievements.h>
 #endif
@@ -50,7 +51,7 @@ namespace {
 enum { SELECT = 1 << 0, L3 = 1 << 1, R3 = 1 << 2, UP = 1 << 4, RIGHT = 1 << 5, DOWN = 1 << 6,
        LEFT = 1 << 7, L1 = 1 << 10, R1 = 1 << 11, CIRCLE = 1 << 13, CROSS = 1 << 14 };
 
-enum kind { HOST, U8, U32, F32, FILL, DO, NOCLIP };   /* FILL: a player meter kept at its maximum; DO: done on Cross, ea = the deed */
+enum kind { HOST, U8, U32, F32, FILL, DO, NOCLIP, PHOTO };   /* FILL: a player meter kept at its maximum; DO: done on Cross, ea = the deed */
 struct choice { const char* name; float value; };
 struct item {
     const char* label;
@@ -91,12 +92,13 @@ const choice goods[] = {
     { "Nail File", 15 }, { "Portable Bed", 16 },
 };
 const choice places[] = { { "Save this spot", TJ_SAVE_SPOT }, { "The saved spot", TJ_SAVED_SPOT }, { "10 m ahead", TJ_AHEAD_10 }, { "50 m ahead", TJ_AHEAD_50 } };
+const choice photo[] = { { "Start", 0 } };
 const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 } };
 
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
 #define PICK(label, help, type, ea, list) { label, help, type, ea, list, COUNT(list), {0}, 0, 0 }
 
-enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUDSHOW, G_HUD, G_HUDSIZE, G_RUMBLE, G_INTRO, G_COUNTER, G_CLOCK };
+enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUDSHOW, G_HUD, G_HUDSIZE, G_RUMBLE, G_BLUR, G_PHOTO, G_INTRO, G_COUNTER, G_CLOCK };
 item graphics[] = {
     PICK("Profile", "3x/30, 2x/30, 1x/60 or, to save battery, 1x/30", HOST, 0, profiles),
     PICK("Render scale", "Higher is sharper and slower", HOST, 0, scales),
@@ -108,6 +110,8 @@ item graphics[] = {
     PICK("HUD position", "Bars, time line and minimap, in play", HOST, 0, huds),
     PICK("HUD size", "Of the bars, time line and minimap", HOST, 0, hudsizes),
     PICK("Rumble", "Strong uses both motors, and longer", HOST, 0, rumbles),
+    PICK("Blurred background", "As the camera sees it; off: sharp to the horizon", HOST, 0, off_on),
+    PICK("Photo mode", "%s: start. The world stands still, the camera is yours", PHOTO, 0, photo),
     PICK("Skip the logos", "Start at the title screen, 50 seconds sooner", HOST, 0, off_on),
     PICK("Show frame rate", "", HOST, 0, off_on),
     PICK("Full speed in busy scenes", "Raises the graphics clock when needed; uses more battery", HOST, 0, off_on),    /* a Deck only */
@@ -260,6 +264,16 @@ void draw_counter()
     canvas c(12 + (int)strlen(v) * TJ_FONT_W, TJ_FONT_H + 4, PAPER);
     c.text(6, 2, v, INK);
     c.show(1280 - c.w - 12, 12);
+}
+
+void draw_photo_hint()
+{
+    static const char* prompts = getenv("TJ_PROMPTS");
+    const bool deck = prompts && !strcmp(prompts, "deck");
+    char line[120]; snprintf(line, sizeof line, "Sticks move and look   L2/R2 down, up   L1/R1 zoom   %s fast   %s leave", deck ? "X" : "Square", deck ? "B" : "Circle");
+    canvas c(24 + (int)strlen(line) * TJ_FONT_W, TJ_FONT_H + 16, PAPER);
+    c.text(12, 8, line, INK);
+    c.show((1280 - c.w) / 2, 720 - c.h - 24);
 }
 
 /* The pop-up for an unlocked trophy: its picture, name and grade. */
@@ -428,7 +442,7 @@ void change(int by)
     item& it = pages[s_page].items[s_row];
     const bool profile = s_page == 0 && s_row == G_PROFILE;
     const int n = profile ? 4 : it.count;       /* Custom is only ever shown */
-    if (it.type == DO) { it.sel = (it.sel + by + n) % n; return; }
+    if (it.type == DO || it.type == PHOTO) { it.sel = (it.sel + by + n) % n; return; }
     it.sel = it.sel >= n ? (by > 0 ? 0 : n - 1) : (it.sel + by + n) % n;
     if (it.type != HOST && it.sel) { s_cheated = true; achievements_casual("cheats"); }
     if (it.type == NOCLIP) tj_cheat_noclip(it.sel);
@@ -438,6 +452,7 @@ void change(int by)
     } else if (s_row == G_FSR) { rsx_vkb_request_fsr(it.sel); return; }
     else if (s_row == G_WIDE) { rsx_vkb_request_wide(it.sel); return; }
     else if (s_row == G_HUD || s_row == G_HUDSIZE) { send_hud(); return; }
+    else if (s_row == G_BLUR) { tj_photo_blur(it.sel); return; }
     else if (s_row == G_RUMBLE) { cellPadSetRumbleStrength((int)rumbles[it.sel].value, 1); return; }
     else if (s_row == G_CLOCK) { tj_gpu_clock_set(it.sel); return; }
     else if (s_row == G_COUNTER || s_row == G_INTRO || s_row == G_HUDSHOW) return;
@@ -457,7 +472,7 @@ bool do_it()
 }
 
 /* ---- saved settings ------------------------------------------------------ */
-int s_launch[3], s_saved[12];       /* scale, rate, FXAA as launched; the same, the counter, FSR, fill, clock, HUD, rumble, logos and showing the HUD as saved */
+int s_launch[3], s_saved[13];       /* scale, rate, FXAA as launched; the same, the counter, FSR, fill, clock, HUD, rumble, logos and showing the HUD as saved */
 std::string settings_path()
 {
     if (const char* p = getenv("TJ_MENU_FILE")) return p;
@@ -468,7 +483,7 @@ std::string settings_path()
     const size_t cut = s.rfind('/');
     return (cut == std::string::npos ? std::string(".") : s.substr(0, cut)) + "/menu-settings.txt";
 }
-void current(int out[12])
+void current(int out[13])
 {
     out[0] = graphics[G_SCALE].sel; out[1] = graphics[G_RATE].sel;
     out[2] = graphics[G_FXAA].sel;  out[3] = graphics[G_COUNTER].sel;
@@ -476,16 +491,17 @@ void current(int out[12])
     out[6] = graphics[G_CLOCK].sel;
     out[7] = graphics[G_HUD].sel;     out[8] = graphics[G_HUDSIZE].sel;
     out[9] = graphics[G_RUMBLE].sel;  out[10] = graphics[G_INTRO].sel;  out[11] = graphics[G_HUDSHOW].sel;
+    out[12] = graphics[G_BLUR].sel;
 }
 void save_settings()
 {
-    int v[12]; current(v);
+    int v[13]; current(v);
     if (!memcmp(v, s_saved, sizeof v)) return;
     const std::string path = settings_path(), temp = path + ".tmp";
     FILE* f = path.empty() ? nullptr : fopen(temp.c_str(), "w");
     if (!f) return;
-    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\nhud %d %d\nrumble %d\nskiplogos %d\nhudshow %d\n",
-                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]) > 0;
+    const bool ok = fprintf(f, "launch %d %d %d\nscale %d\nfps60 %d\nfxaa %d\ncounter %d\nfsr %d\nfill %d\nclock %d\nhud %d %d\nrumble %d\nskiplogos %d\nhudshow %d\nblur %d\n",
+                            s_launch[0], s_launch[1], s_launch[2], v[0] + 1, v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12]) > 0;
     if (fclose(f) || !ok || rename(temp.c_str(), path.c_str())) remove(temp.c_str());
     else memcpy(s_saved, v, sizeof v);
 }
@@ -497,14 +513,15 @@ void load_settings()
     int l[3], scale, rate, fxaa, counter, fsr = graphics[G_FSR].sel, fill = graphics[G_WIDE].sel,    /* not in files from before 0.1.2 */
         hud = 0, hudsize = 0,    /* 0.1.8 */
         rumble = graphics[G_RUMBLE].sel,    /* 0.1.9 */
-        logos = graphics[G_INTRO].sel, show = graphics[G_HUDSHOW].sel,
+        logos = graphics[G_INTRO].sel, show = graphics[G_HUDSHOW].sel, blur = graphics[G_BLUR].sel,
         clock = graphics[G_CLOCK].sel;                                                                                    /* 0.1.6 */
-    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d hud %d %d rumble %d skiplogos %d hudshow %d",
-                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock, &hud, &hudsize, &rumble, &logos, &show);
+    const int n = fscanf(f, "launch %d %d %d scale %d fps60 %d fxaa %d counter %d fsr %d fill %d clock %d hud %d %d rumble %d skiplogos %d hudshow %d blur %d",
+                         &l[0], &l[1], &l[2], &scale, &rate, &fxaa, &counter, &fsr, &fill, &clock, &hud, &hudsize, &rumble, &logos, &show, &blur);
     fclose(f);
     if (n < 7 || scale < 1 || scale > 4) return;
     graphics[G_COUNTER].sel = counter != 0;
     graphics[G_CLOCK].sel = clock != 0;
+    if (n >= 16) graphics[G_BLUR].sel = blur != 0;
     if (n >= 15 && show >= 0 && show < COUNT(hudshows)) graphics[G_HUDSHOW].sel = show;
     if (n >= 14) graphics[G_INTRO].sel = logos != 0;
     if (n >= 13 && rumble >= 0 && rumble < COUNT(rumbles)) graphics[G_RUMBLE].sel = rumble;
@@ -536,6 +553,17 @@ int on_poll(unsigned b, int key)
     static unsigned prev; static int prev_key; static uint64_t repeat, counted, popup; static bool counter;
     const unsigned hit = b & ~prev;
     s_buttons = b;
+    static bool photo_was; static uint64_t hint;
+    if (tj_photo_on()) {                /* the game gets nothing; Circle leaves; the hint goes after five seconds */
+        const uint64_t t = now_ms();
+        prev = b; prev_key = key;
+        if (!photo_was) { photo_was = true; hint = t + 5000; draw_photo_hint(); }
+        if (hint && t >= hint) { hint = 0; rsx_vkb_overlay(nullptr, 0, 0, 0, 0); }
+        if (s_drain) { if (!b && !key) s_drain = false; }
+        else if (hit & CIRCLE) { tj_photo_ask(false); s_drain = true; }
+        return 1;
+    }
+    if (photo_was) { photo_was = false; if (hint) rsx_vkb_overlay(nullptr, 0, 0, 0, 0); hint = 0; }
     const bool toggle = ((b & (L3 | R3)) == (L3 | R3) && (prev & (L3 | R3)) != (L3 | R3)) || (key && !prev_key);
     prev = b; prev_key = key;
     const uint64_t t = now_ms();
@@ -552,6 +580,12 @@ int on_poll(unsigned b, int key)
         if (p.count && (act & UP))   s_row = (s_row + p.count - 1) % p.count;
         if (p.count && (act & DOWN)) s_row = (s_row + 1) % p.count;
         if (act & LEFT) change(-1);
+        if ((act & CROSS) && s_page != TROPHIES && p.items[s_row].type == PHOTO) {
+            s_open = false; s_drain = true; counter = false; save_settings();
+            rsx_vkb_overlay(nullptr, 0, 0, 0, 0);
+            tj_photo_ask(true);
+            return 1;
+        }
         if ((act & CROSS) && do_it()) act &= ~CROSS;
         if (act & (RIGHT | CROSS)) change(1);
         if (act & (L1 | R1)) { s_page = (s_page + ((act & R1) ? 1 : COUNT(pages) - 1)) % COUNT(pages); s_row = 0; }
@@ -679,13 +713,14 @@ void tj_menu_guest_frame(uint32_t mode)
     scores_frame(mode);
     hud_frame(mode);
     tj_cheats_frame(mode);
+    tj_photo_update(mode);
     /* Screens that lay 3D out to fit flat pictures stay 16:9: the animal choice
      * (mode 0) and the pause screens (map, Dress Up). */
     rsx_vkb_hold_shape(mode == 0 || vm_read32(0xBB2164) == 3);
     for (page& p : pages)
         for (int i = 0; p.items && i < p.count; i++) {
             item& it = p.items[i];
-            if (it.type == HOST || it.type == DO || it.type == NOCLIP) continue;
+            if (it.type == HOST || it.type == DO || it.type == NOCLIP || it.type == PHOTO) continue;
             const int sel = it.sel;
             if (it.type == FILL) {              /* player one's animal; maximum 8 bytes after the meter */
                 const uint32_t pc = sel ? vm_read32(PLAYER) : 0;
@@ -708,6 +743,7 @@ void tj_menu_guest_frame(uint32_t mode)
         }
 }
 
+unsigned tj_menu_held() { return s_open || s_drain ? 0 : s_buttons.load(); }
 unsigned tj_menu_buttons() { return s_open || s_drain ? 0 : s_buttons.load(); }
 int tj_gpu_clock_target() { return (int)rates[graphics[G_RATE].sel].value; }
 
@@ -741,6 +777,8 @@ void tj_menu_init(void)
     const char* rumble = getenv("PS3RECOMP_PAD_RUMBLE");
     graphics[G_RUMBLE].sel = 1;
     for (int i = 0; rumble && i < COUNT(rumbles); i++) if (atoi(rumble) == (int)rumbles[i].value) graphics[G_RUMBLE].sel = i;
+    const char* blur = getenv("TJ_BLUR");
+    graphics[G_BLUR].sel = !blur || strcmp(blur, "0");
     const char* logos = getenv("TJ_SKIP_LOGOS");
     graphics[G_INTRO].sel = !logos || strcmp(logos, "0");
     const char* clock = getenv("TJ_GPU_CLOCK");
@@ -749,6 +787,7 @@ void tj_menu_init(void)
     s_launch[0] = graphics[G_SCALE].sel; s_launch[1] = graphics[G_RATE].sel; s_launch[2] = graphics[G_FXAA].sel;
     load_settings();
     cellPadSetRumbleStrength((int)rumbles[graphics[G_RUMBLE].sel].value, 0);
+    tj_photo_blur(graphics[G_BLUR].sel);
     current(s_saved);
     profile_from_parts();
     const std::string settings = settings_path();
