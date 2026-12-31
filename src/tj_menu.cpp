@@ -18,6 +18,7 @@
 #include "tj_menu_font.h"
 #include "tj_trophies.h"
 #include "tj_gpu_clock.h"
+#include "tj_cheats.h"
 #ifdef TJ_RECOMP_ACHIEVEMENTS
 #include <rl_achievements.h>
 #endif
@@ -49,7 +50,7 @@ namespace {
 enum { SELECT = 1 << 0, L3 = 1 << 1, R3 = 1 << 2, UP = 1 << 4, RIGHT = 1 << 5, DOWN = 1 << 6,
        LEFT = 1 << 7, L1 = 1 << 10, R1 = 1 << 11, CIRCLE = 1 << 13, CROSS = 1 << 14 };
 
-enum kind { HOST, U8, U32, F32, FILL };   /* FILL: a player meter kept at its maximum */
+enum kind { HOST, U8, U32, F32, FILL, DO, NOCLIP };   /* FILL: a player meter kept at its maximum; DO: done on Cross, ea = the deed */
 struct choice { const char* name; float value; };
 struct item {
     const char* label;
@@ -70,6 +71,26 @@ const choice huds[]     = { { "Original", 0 }, { "Screen edges", 1 } };
 const choice hudshows[] = { { "Always", 0 }, { "When needed", 1 }, { "Off", 2 } };
 const choice hudsizes[] = { { "100%", 100 }, { "85%", 85 }, { "70%", 70 } };
 const choice rumbles[]  = { { "Off", 0 }, { "Original", 100 }, { "Strong", 180 } };
+/* Species by the game's number for the model (tj_mods.cpp); the first of each name. */
+const choice species[] = {
+    { "Aibo", 92 }, { "Alley Cat", 26 }, { "Archaeopteryx", 23 }, { "Axis deer", 7 }, { "Beagle", 45 }, { "Bear", 73 }, { "Black panther", 70 },
+    { "Blackbuck", 5 }, { "Boar", 49 }, { "Buffalo", 77 }, { "Cheetah", 69 }, { "Chick", 60 }, { "Chicken", 56 }, { "Chimpanzee", 85 },
+    { "Crane", 89 }, { "Crocodile", 71 }, { "Crow", 20 }, { "Dairy cow", 76 }, { "Deinonychus", 51 }, { "Dilophosaurus", 52 }, { "Elephant", 54 },
+    { "ERC-003", 80 }, { "ERC-2000", 82 }, { "ERC-X", 83 }, { "Fat Cat", 33 }, { "Gazelle", 3 }, { "Giant moa", 25 }, { "Giraffe", 78 },
+    { "Goat", 8 }, { "Golden retriever", 47 }, { "Hippopotamus", 72 }, { "Homo Erectus", 90 }, { "Hyena", 10 }, { "Jackal", 1 }, { "Kangaroo", 79 },
+    { "Kurichan", 65 }, { "Lion", 13 }, { "Lion cub", 34 }, { "Lioness", 16 }, { "Lycaon", 2 }, { "Mammoth", 55 }, { "Meganeura", 19 },
+    { "Office worker", 91 }, { "Ostrich", 24 }, { "Panda", 75 }, { "Pig", 50 }, { "Pigeon", 21 }, { "Polar bear", 74 }, { "Pomeranian", 35 },
+    { "PomeranianB", 48 }, { "PomeranianW", 37 }, { "Porcupine", 53 }, { "Pteranodon", 87 }, { "Rabbit", 39 }, { "Sabre-Toothed tiger", 18 },
+    { "Sheep", 9 }, { "Shirokishi", 67 }, { "Sika deer", 58 }, { "Silky terrier", 38 }, { "Thoroughbred", 64 }, { "Tiger", 17 }, { "Tosa", 61 },
+    { "Tosa (Yokozuna)", 62 }, { "White Horse", 66 }, { "Wolf", 0 }, { "Zebra", 68 },
+};
+const choice goods[] = {
+    { "Discount Pet Food", 0 }, { "Pet Food", 1 }, { "Primo Pet Food", 2 }, { "Water 100 ml", 3 }, { "Water 250 ml", 4 },
+    { "Water 500 ml", 5 }, { "Unsavoury Jerky", 6 }, { "Stamina Jerky", 7 }, { "Primo Jerky", 8 }, { "Chicken Breast", 9 },
+    { "Medicine S", 10 }, { "Medicine M", 11 }, { "Medicine L", 12 }, { "Pharmaceutical", 13 }, { "Flea Shampoo", 14 },
+    { "Nail File", 15 }, { "Portable Bed", 16 },
+};
+const choice places[] = { { "Save this spot", TJ_SAVE_SPOT }, { "The saved spot", TJ_SAVED_SPOT }, { "10 m ahead", TJ_AHEAD_10 }, { "50 m ahead", TJ_AHEAD_50 } };
 const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 } };
 
 #define SWITCH(label, help, ea) { label, help, U8, ea, off_on, 2, {0}, 0, 0 }
@@ -100,6 +121,10 @@ item cheats[] = {
     SWITCH("Super bite", "The developers' super bite mode", 0xBCB952),
     SWITCH("Stealth", "The developers' stealth mode", 0xC03FD0),
     PICK("Jump height", "", F32, 0xB5D3C0, jumps),
+    { "Walk through walls", "R2 up, L2 down; faster, too", NOCLIP, 0, off_on, 2, {0}, 0, 0 },
+    PICK("Teleport", "%s: go. Ahead is the way you last walked", DO, TJ_TELEPORT, places),
+    PICK("Spawn an animal", "%s: it appears in front of you", DO, TJ_SPAWN_ANIMAL, species),
+    PICK("Give an item", "%s: into the bag", DO, TJ_GIVE_ITEM, goods),
 };
 item developer[] = {
     SWITCH("Performance bar", "The game's own frame time bar", 0xBCB94C),
@@ -185,7 +210,7 @@ void trophy_row(canvas& c, int i, int y)
     c.text(c.w - 20 - (int)strlen(line) * TJ_FONT_W, y, line, when ? INK : DIM);
 }
 
-void draw_menu()
+void draw_menu(const char* answer = nullptr)
 {
     const int W = 720, row = 32, rows = 9;
     canvas c(W, 60 + rows * row + 84, PAPER);
@@ -197,18 +222,24 @@ void draw_menu()
         x += w + 36;
     }
     const page& p = pages[s_page];
-    const int first = s_row >= rows ? s_row - rows + 1 : 0;
-    for (int i = first; i < p.count && i < first + rows; i++) {
+    const int shown = s_page == 1 || s_page == 2 ? rows - 1 : rows;     /* the line about scores is the last there */
+    const int first = s_row >= shown ? s_row - shown + 1 : 0;
+    for (int i = first; i < p.count && i < first + shown; i++) {
         const int y = 60 + (i - first) * row;
         if (i == s_row) c.fill(8, y, W - 16, row, BAR);
         if (s_page == TROPHIES) { trophy_row(c, i, y + 4); continue; }
         const item& it = p.items[i];
         c.text(20, y + 4, it.label, i == s_row ? INK : DIM);
         char v[40]; snprintf(v, sizeof v, i == s_row ? "< %s >" : "%s", it.choices[it.sel].name);
-        c.text(W - 20 - (int)strlen(v) * TJ_FONT_W, y + 4, v, it.sel && it.type != HOST ? HOT : i == s_row ? INK : DIM);
+        c.text(W - 20 - (int)strlen(v) * TJ_FONT_W, y + 4, v, it.sel && it.type != HOST && it.type != DO ? HOT : i == s_row ? INK : DIM);
     }
     const int f = 60 + rows * row + 10;
-    if (s_page != TROPHIES) c.text(20, f, p.items[s_row].help, INK);
+    static const char* prompts = getenv("TJ_PROMPTS");
+    const bool deck = prompts && !strcmp(prompts, "deck");
+    if (s_page != TROPHIES) {
+        char help[96]; snprintf(help, sizeof help, p.items[s_row].help, deck ? "A" : "Cross");     /* only rows of DO have a %s */
+        c.text(20, f, answer ? answer : help, answer ? HOT : INK);
+    }
     else if (!p.count) c.text(20, f, "The game's trophy pack was not found", INK);
     else {
         const tj_trophy& t = tj_trophies()[s_row];
@@ -218,8 +249,7 @@ void draw_menu()
         c.text(20, 60 + (rows - 1) * row + 4, s_modded ? "Scores do not count with the mods you use now"
                                                   : s_cheated ? "New scores do not count until you restart the game"
                                                   : "Scores do not count once one of these was used", s_cheated ? HOT : DIM);
-    static const char* prompts = getenv("TJ_PROMPTS");
-    c.text(20, f + 36, prompts && !strcmp(prompts, "deck") ? "L1/R1 page   Left/Right change   B close"
+    c.text(20, f + 36, deck ? "L1/R1 page   Left/Right change   B close"
                                                             : "L1/R1 page   Left/Right change   Circle close", DIM);
     c.show((1280 - W) / 2, (720 - c.h) / 2);
 }
@@ -398,8 +428,10 @@ void change(int by)
     item& it = pages[s_page].items[s_row];
     const bool profile = s_page == 0 && s_row == G_PROFILE;
     const int n = profile ? 4 : it.count;       /* Custom is only ever shown */
+    if (it.type == DO) { it.sel = (it.sel + by + n) % n; return; }
     it.sel = it.sel >= n ? (by > 0 ? 0 : n - 1) : (it.sel + by + n) % n;
     if (it.type != HOST && it.sel) { s_cheated = true; achievements_casual("cheats"); }
+    if (it.type == NOCLIP) tj_cheat_noclip(it.sel);
     if (s_page || it.type != HOST) return;
     if (profile) {
         graphics[G_SCALE].sel = it.sel < 2 ? 2 - it.sel : 0; graphics[G_RATE].sel = it.sel == 2; graphics[G_FXAA].sel = it.sel >= 2;
@@ -411,6 +443,17 @@ void change(int by)
     else if (s_row == G_COUNTER || s_row == G_INTRO || s_row == G_HUDSHOW) return;
     profile_from_parts();
     send_graphics();
+}
+
+/* Cross on a row that does something once. */
+bool do_it()
+{
+    if (s_page == TROPHIES || pages[s_page].items[s_row].type != DO) return false;
+    const item& it = pages[s_page].items[s_row];
+    const int value = (int)it.choices[it.sel].value;
+    if (it.ea != TJ_TELEPORT || value != TJ_SAVE_SPOT) { s_cheated = true; achievements_casual("cheats"); }
+    tj_cheat_do((tj_deed)it.ea, value);
+    return true;
 }
 
 /* ---- saved settings ------------------------------------------------------ */
@@ -509,9 +552,11 @@ int on_poll(unsigned b, int key)
         if (p.count && (act & UP))   s_row = (s_row + p.count - 1) % p.count;
         if (p.count && (act & DOWN)) s_row = (s_row + 1) % p.count;
         if (act & LEFT) change(-1);
+        if ((act & CROSS) && do_it()) act &= ~CROSS;
         if (act & (RIGHT | CROSS)) change(1);
         if (act & (L1 | R1)) { s_page = (s_page + ((act & R1) ? 1 : COUNT(pages) - 1)) % COUNT(pages); s_row = 0; }
-        if (act & (UP | DOWN | LEFT | RIGHT | CROSS | L1 | R1)) draw_menu();
+        const char* answer = tj_cheat_answer();
+        if (answer || (act & (UP | DOWN | LEFT | RIGHT | CROSS | L1 | R1))) draw_menu(answer);
     }
     if (!s_open) {
         if (popup && t >= popup) { popup = 0; rsx_vkb_overlay(nullptr, 0, 0, 0, 0); counter = false; }
@@ -633,13 +678,14 @@ void tj_menu_guest_frame(uint32_t mode)
     achievements_frame();
     scores_frame(mode);
     hud_frame(mode);
+    tj_cheats_frame(mode);
     /* Screens that lay 3D out to fit flat pictures stay 16:9: the animal choice
      * (mode 0) and the pause screens (map, Dress Up). */
     rsx_vkb_hold_shape(mode == 0 || vm_read32(0xBB2164) == 3);
     for (page& p : pages)
         for (int i = 0; p.items && i < p.count; i++) {
             item& it = p.items[i];
-            if (it.type == HOST) continue;
+            if (it.type == HOST || it.type == DO || it.type == NOCLIP) continue;
             const int sel = it.sel;
             if (it.type == FILL) {              /* player one's animal; maximum 8 bytes after the meter */
                 const uint32_t pc = sel ? vm_read32(PLAYER) : 0;
@@ -662,6 +708,7 @@ void tj_menu_guest_frame(uint32_t mode)
         }
 }
 
+unsigned tj_menu_buttons() { return s_open || s_drain ? 0 : s_buttons.load(); }
 int tj_gpu_clock_target() { return (int)rates[graphics[G_RATE].sel].value; }
 
 bool tj_menu_skip_intro() { return graphics[G_INTRO].sel != 0; }

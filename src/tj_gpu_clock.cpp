@@ -181,11 +181,11 @@ struct saver {
         if (share >= 2.5f) return at > 1 ? set(1, 10) : set(at, 10);    /* something is being loaded: no sign of a low clock */
         if (share >= 0.97f) {
             /* One late frame now and then comes at any clock. Two within ten seconds: this one is too low, but the
-             * first step only after five, as it is hardly slower than no limit and saves the most. */
+             * first step only after ten: in the busiest scenes they come as often with no limit, and it saves the most. */
             if (!late) { lates = 0; late = 100; }
             lates++;
             if (at > late_at || lates == 1) late_at = at;
-            if (lates < (at == 1 ? 5 : 2)) return at > 1 ? set(at - 1, 20) : set(at, 20);
+            if (lates < (at == 1 ? 10 : 2)) return at > 1 ? set(at - 1, 20) : set(at, 20);
             if (at > 1) { deepest = late_at > 1 ? late_at - 1 : 1; wary = again_for; if (again_for < 3000) again_for *= 2; }
             else if (at) { deepest = 0; wary = 150; }
             lates = late = 0;
@@ -198,7 +198,7 @@ struct saver {
         float a = 0, b = 0;                             /* the two longest: a single one may be a hitch of its own */
         for (float v : seen) { if (v > a) { b = a; a = v; } else if (v > b) b = v; }
         const float now = at ? (float)MHZ[at] : 2800;
-        if (b * now / (float)MHZ[at + 1] >= 0.74f) return false;
+        if (b * now / (float)MHZ[at + 1] >= (at ? 0.74f : 0.88f)) return false;     /* the first step is hardly slower */
         return set(at + 1, 0);
     }
 };
