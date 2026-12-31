@@ -286,7 +286,7 @@ void draw_menu(const char* answer = nullptr)
         const tj_trophy& t = tj_trophies()[s_row];
         c.text(20, f, t.hidden && !sceNpTrophyHostUnlockTime(t.id) ? "" : t.detail.c_str(), INK);
     }
-    if (s_page == RUNS) c.text(20, 60 + 3 * row + 4, "From the next new Survival run. Kept off the all-time rankings", DIM);
+    if (s_page == RUNS) c.text(20, 60 + 3 * row + 4, "Starts with your next new run. Not in the rankings", DIM);
     if (s_page == CHEATS || s_page == DEVELOPER)
         c.text(20, 60 + (rows - 1) * row + 4, s_modded ? "Scores do not count with the mods you use now"
                                                   : s_cheated ? "New scores do not count until you restart the game"
