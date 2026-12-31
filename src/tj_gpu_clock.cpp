@@ -21,9 +21,14 @@ static std::atomic<int> s_on;
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
+#include <dirent.h>
+#include <algorithm>
+#include <map>
 #include <string>
 #include <time.h>
+#include <vector>
 #include <unistd.h>
+#include "recomp_bridge.h"
 #include "rsx_vk_bridge.h"
 
 namespace {
@@ -116,12 +121,64 @@ struct governor {
     }
 };
 
+/* For the log only: what the machine and the game's world were doing over the last seconds, so that a slow
+ * part of somebody's play can be explained afterwards. */
+long read_number(const std::string& file)
+{
+    long v = 0;
+    if (FILE* f = fopen(file.c_str(), "r")) { if (fscanf(f, "%ld", &v) != 1) v = 0; fclose(f); }
+    return v;
+}
+struct machine {
+    std::string hwmon;
+    std::map<int, long> before;         /* processor time by thread */
+    timespec when = {};
+    machine()
+    {
+        glob_t g;
+        if (!glob((s_gpu + "/hwmon/hwmon*").c_str(), 0, nullptr, &g)) { if (g.gl_pathc) hwmon = g.gl_pathv[0]; globfree(&g); }
+    }
+    std::string line(bool in_game)
+    {
+        std::vector<long> mhz;
+        for (int i = 0; i < 8; i++) mhz.push_back(read_number("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/scaling_cur_freq") / 1000);
+        std::sort(mhz.rbegin(), mhz.rend());
+        timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+        const double secs = (double)(now.tv_sec - when.tv_sec) + (double)(now.tv_nsec - when.tv_nsec) / 1e9;
+        std::map<int, long> after; std::vector<int> busy;
+        if (DIR* d = opendir("/proc/self/task")) {
+            while (dirent* e = readdir(d)) {
+                const int id = atoi(e->d_name); long u = 0, k = 0;
+                if (!id) continue;
+                if (FILE* f = fopen(("/proc/self/task/" + std::string(e->d_name) + "/stat").c_str(), "r")) {
+                    char text[512]; const size_t n = fread(text, 1, sizeof text - 1, f); text[n] = 0; fclose(f);
+                    const char* p = strrchr(text, ')');
+                    if (!p || sscanf(p + 1, " %*c %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %ld %ld", &u, &k) != 2) continue;
+                    after[id] = u + k;
+                    const auto old = before.find(id);
+                    if (old != before.end() && secs > 0) busy.push_back((int)((double)(u + k - old->second) * 100 / (double)sysconf(_SC_CLK_TCK) / secs));
+                }
+            }
+            closedir(d);
+        }
+        before.swap(after); when = now;
+        std::sort(busy.rbegin(), busy.rend()); busy.resize(5);
+        char out[320];
+        int n = snprintf(out, sizeof out, "; gpu %ld%% %ld MHz, cpu %ld MHz, %.1f W, %ld C, threads %d %d %d %d %d",
+                         read_number(s_gpu + "/gpu_busy_percent"), read_number(hwmon + "/freq1_input") / 1000000, (mhz[0] + mhz[1] + mhz[2] + mhz[3]) / 4,
+                         (double)read_number(hwmon + "/power1_average") / 1e6, read_number(hwmon + "/temp1_input") / 1000, busy[0], busy[1], busy[2], busy[3], busy[4]);
+        /* time 3 = night; weather 0 = heat, 5 = rain */
+        if (in_game && vm_base) snprintf(out + n, sizeof out - (size_t)n, ", time %u weather %u smog %u", vm_read32(0xA701E0), vm_read32(0xA701E8), vm_read8(0xA701EC));
+        return out;
+    }
+};
+
 void* watch(void*)
 {
     pthread_setname_np(pthread_self(), "tj-gpu-clock");
     sigset_t s; sigemptyset(&s); sigaddset(&s, SIGPIPE); pthread_sigmask(SIG_BLOCK, &s, nullptr);
     const bool talk = getenv("TJ_VKB_PERF") != nullptr;
-    governor g;
+    governor g; machine m;
     for (int said = 1; s_pipe >= 0; said++) {
         float load = 0;                                 /* draws a frame, over half a second */
         for (int i = 0; i < 5; i++) {
@@ -132,8 +189,8 @@ void* watch(void*)
         const bool changed = g.step(s_on, load, fps < target ? fps / target : 1.0f);
         if (changed) tell(g.up ? "up\n" : "auto\n");
         if (talk && (changed || said % 10 == 0))
-            fprintf(stderr, "[TJ-CLOCK] %s%s: %.0f draws, %.1f fps%s\n", changed ? "now " : "", g.up ? "full" : "automatic", load, fps,
-                    changed && !g.up && g.vain_for == 120 ? " (did not help)" : "");
+            fprintf(stderr, "[TJ-CLOCK] %s%s: %.0f draws, %.1f fps%s%s\n", changed ? "now " : "", g.up ? "full" : "automatic", load, fps,
+                    changed && !g.up && g.vain_for == 120 ? " (did not help)" : "", m.line(load > 0).c_str());
     }
     return nullptr;
 }

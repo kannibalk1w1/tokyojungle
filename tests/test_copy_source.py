@@ -3,7 +3,7 @@
 import os, re, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__))
 s = open(os.path.join(here, "../../ps3recomp/libs/video/cellGcmSys.c")).read()
-code = s[s.index("static struct { u32 src, pitch, height, out_y; u8* data; } s_copy_sources"):s.index("static int gcm_scaled_image_in(u32 in_point)\n")]
+code = s[s.index("static struct { u32 src, pitch, height, out_y; u8* data; } s_copy_sources"):s.index("/* Default-off aggregate timing for the CPU NV3089 path.")]
 assert re.search(r"kept = .*gcm_take_copy_source.*?desc\.src = kept;\s*result = rsx_scaled_blit\(&desc\);\s*free\(kept\);", s, re.S), "the copy does not use the kept source"
 C = r'''
 #include <assert.h>
