@@ -66,7 +66,7 @@ struct item {
 
 #define COUNT(a) (int)(sizeof(a) / sizeof *(a))
 const choice off_on[]   = { { "Off", 0 }, { "On", 1 } };
-const choice profiles[] = { { "Quality", 0 }, { "Balanced", 0 }, { "Performance", 0 }, { "Battery saver", 0 }, { "Custom", 0 } };
+const choice profiles[] = { { "Quality", 0 }, { "Balanced", 0 }, { "Sharp 60", 0 }, { "Performance", 0 }, { "Battery saver", 0 }, { "Custom", 0 } };
 const choice scales[]   = { { "1x (720p)", 1 }, { "2x (1440p)", 2 }, { "3x (2160p)", 3 }, { "4x (2880p)", 4 } };
 const choice rates[]    = { { "Locked 30 fps", 30 }, { "60 fps", 60 } };
 const choice huds[]     = { { "Original", 0 }, { "Screen edges", 1 } };
@@ -101,7 +101,7 @@ const choice jumps[]    = { { "Game", 0 }, { "2x", 2 }, { "3x", 3 }, { "5x", 5 }
 
 enum { G_PROFILE, G_SCALE, G_RATE, G_FXAA, G_FSR, G_WIDE, G_HUDSHOW, G_HUD, G_HUDSIZE, G_RUMBLE, G_BLUR, G_PHOTO, G_INTRO, G_COUNTER, G_CLOCK };
 item graphics[] = {
-    PICK("Profile", "3x/30, 2x/30, 1x/60 or, to save battery, 1x/30", HOST, 0, profiles),
+    PICK("Profile", "3x/30, 2x/30, 2x/60, 1x/60 or, to save battery, 1x/30", HOST, 0, profiles),
     PICK("Render scale", "Higher is sharper and slower", HOST, 0, scales),
     PICK("Frame rate", "30 is steady and saves battery; 60 is smoother", HOST, 0, rates),
     PICK("Smooth edges (FXAA)", "Best at 1x; higher scales do without", HOST, 0, off_on),
@@ -444,10 +444,13 @@ void send_graphics()
     rsx_vkb_request_quality((uint32_t)graphics[G_SCALE].sel + 1u, graphics[G_FXAA].sel);
     cellGcmSetHostFrameRate((int)rates[graphics[G_RATE].sel].value);
 }
+enum { PROFILES = 5 };
+const int parts[PROFILES][3] = { { 2, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 1 }, { 0, 0, 1 } };      /* scale, rate, FXAA, as in the rows */
 void profile_from_parts()
 {
-    const int s = graphics[G_SCALE].sel, r = graphics[G_RATE].sel, a = graphics[G_FXAA].sel;
-    graphics[G_PROFILE].sel = s == 2 && !r && !a ? 0 : s == 1 && !r && !a ? 1 : !s && r && a ? 2 : !s && !r && a ? 3 : 4;
+    int i = 0;
+    while (i < PROFILES && (graphics[G_SCALE].sel != parts[i][0] || graphics[G_RATE].sel != parts[i][1] || graphics[G_FXAA].sel != parts[i][2])) i++;
+    graphics[G_PROFILE].sel = i;
 }
 void send_hud()
 {
@@ -489,14 +492,14 @@ void change(int by)
         return;
     }
     const bool profile = s_page == 0 && s_row == G_PROFILE;
-    const int n = profile ? 4 : it.count;       /* Custom is only ever shown */
+    const int n = profile ? PROFILES : it.count;       /* Custom is only ever shown */
     if (it.type == DO || it.type == PHOTO) { it.sel = (it.sel + by + n) % n; return; }
     it.sel = it.sel >= n ? (by > 0 ? 0 : n - 1) : (it.sel + by + n) % n;
     if (it.type != HOST && it.sel) { s_cheated = true; achievements_casual("cheats"); }
     if (it.type == NOCLIP) tj_cheat_noclip(it.sel);
     if (s_page || it.type != HOST) return;
     if (profile) {
-        graphics[G_SCALE].sel = it.sel < 2 ? 2 - it.sel : 0; graphics[G_RATE].sel = it.sel == 2; graphics[G_FXAA].sel = it.sel >= 2;
+        for (int i = 0; i < 3; i++) graphics[G_SCALE + i].sel = parts[it.sel][i];
     } else if (s_row == G_FSR) { rsx_vkb_request_fsr(it.sel); return; }
     else if (s_row == G_WIDE) { rsx_vkb_request_wide(it.sel); return; }
     else if (s_row == G_HUD || s_row == G_HUDSIZE) { send_hud(); return; }
