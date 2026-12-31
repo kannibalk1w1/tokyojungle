@@ -5,6 +5,11 @@
  * Survival scenes that is 50 fps instead of 60. So: ask for 1600 MHz when frames come late in a scene
  * with much to draw, and give the clock back once there is clearly less to draw.
  *
+ * The processor has the same habit: no thread of this game is busy for more than about 60% of the time, and
+ * so all cores sit at 2.4 of 3.5 GHz while frames come late. There is no setting for that a game may touch, but one
+ * thread that is awake half of the time keeps them up. It has the lowest priority there is (SCHED_IDLE) and runs only
+ * together with the full graphics clock. Deck, busy crossing: 48 fps with neither, 54 with one, 57-58 with both.
+ *
  * The clock is set with Valve's own helper, the one behind "Manual GPU Clock Control" in Steam's menu.
  * A clock set there (or by run.sh's TJ_DECK_GPU_PIN) is never touched. A small guard process does the
  * setting and restores the clock when the game ends in any way; if even the guard was killed, a marker
@@ -19,6 +24,8 @@ static std::atomic<int> s_on;
 #include <fcntl.h>
 #include <glob.h>
 #include <pthread.h>
+#include <sched.h>
+#include <immintrin.h>
 #include <signal.h>
 #include <spawn.h>
 #include <dirent.h>
@@ -179,6 +186,38 @@ struct machine {
     }
 };
 
+std::atomic<int> s_awake;               /* the processor must not slow down now; the thread below waits for it */
+pthread_mutex_t s_awake_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t s_awake_cond = PTHREAD_COND_INITIALIZER;
+void stay_awake(bool on)
+{
+    pthread_mutex_lock(&s_awake_lock);
+    s_awake = on;
+    pthread_cond_signal(&s_awake_cond);
+    pthread_mutex_unlock(&s_awake_lock);
+}
+void* keep_awake(void*)
+{
+    pthread_setname_np(pthread_self(), "tj-awake");
+    const sched_param lowest = {};
+    if (pthread_setschedparam(pthread_self(), SCHED_IDLE, &lowest)) return nullptr;     /* never in the game's way */
+    for (;;) {
+        pthread_mutex_lock(&s_awake_lock);
+        while (!s_awake) pthread_cond_wait(&s_awake_cond, &s_awake_lock);
+        pthread_mutex_unlock(&s_awake_lock);
+        /* Half a millisecond of every one: as good as all of it, and at its 15 W limit the Deck has none to waste. */
+        while (s_awake.load(std::memory_order_relaxed)) {
+            timespec from, now;
+            clock_gettime(CLOCK_MONOTONIC, &from);
+            do {
+                for (int i = 0; i < 40; i++) _mm_pause();
+                clock_gettime(CLOCK_MONOTONIC, &now);
+            } while ((now.tv_sec - from.tv_sec) * 1000000000L + now.tv_nsec - from.tv_nsec < 500000);
+            const timespec half = { 0, 500000 }; nanosleep(&half, nullptr);
+        }
+    }
+}
+
 void* watch(void*)
 {
     pthread_setname_np(pthread_self(), "tj-gpu-clock");
@@ -193,7 +232,10 @@ void* watch(void*)
         }
         const float fps = rsx_vkb_fps(), target = (float)tj_gpu_clock_target();
         const bool changed = g.step(s_on, load, fps < target ? fps / target : 1.0f);
-        if (changed) tell(g.up ? "up\n" : "auto\n");
+        if (changed) {
+            tell(g.up ? "up\n" : "auto\n");
+            stay_awake(g.up);
+        }
         if (talk && (changed || said % 10 == 0))
             fprintf(stderr, "[TJ-CLOCK] %s%s: %.0f draws, %.1f fps%s%s\n", changed ? "now " : "", g.up ? "full" : "automatic", load, fps,
                     changed && !g.up && g.vain_for == 120 ? " (did not help)" : "", m.line(load > 0).c_str());
@@ -234,6 +276,8 @@ void tj_gpu_clock_start(const char* marker, bool on)
     if (!start_guard()) return;
     pthread_t t;
     if (!pthread_create(&t, nullptr, watch, nullptr)) pthread_detach(t);
+    const char* awake = getenv("TJ_CPU_AWAKE");
+    if ((!awake || strcmp(awake, "0")) && !pthread_create(&t, nullptr, keep_awake, nullptr)) pthread_detach(t);
 }
 #else
 bool tj_gpu_clock_supported() { return false; }
