@@ -30,6 +30,7 @@
 #include "tj_platform.h"
 #include "tj_cores.h"
 #ifndef _WIN32
+#include <fcntl.h>
 #include <dlfcn.h>
 #include <unistd.h>
 #endif
@@ -1344,10 +1345,39 @@ static uint64_t tj_frame_now_ns()
     struct timespec t; timespec_get(&t, TIME_UTC);
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
+#ifdef __linux__
+/* TJ_SLOW_FRAMES=<percent of a VBlank>: one line for each frame that took longer, with what the game's main thread and
+ * this one (the renderer) did since the frame before: time running, and time ready to run but without a processor. */
+static void tj_slow_frame_log(uint64_t us)
+{
+    static const char* const want = getenv("TJ_SLOW_FRAMES");
+    if (!want) return;
+    static const unsigned limit = (unsigned)atoi(want) * 16667u / 100u;
+    static int fd[2] = { -2, -2 }; static unsigned long long was[2][2], all_was; static unsigned n;
+    if (fd[0] == -2) {
+        char p[64]; snprintf(p, sizeof p, "/proc/self/task/%d/schedstat", (int)getpid()); fd[0] = open(p, O_RDONLY | O_CLOEXEC);
+        fd[1] = open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
+    }
+    double d[2][2];
+    for (int i = 0; i < 2; i++) {
+        char t[96] = ""; unsigned long long v[2] = { 0, 0 };
+        if (pread(fd[i], t, sizeof t - 1, 0) > 0) sscanf(t, "%llu %llu", &v[0], &v[1]);
+        for (int k = 0; k < 2; k++) { d[i][k] = (double)(v[k] - was[i][k]) / 1e6; was[i][k] = v[k]; }
+    }
+    struct timespec c; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c);
+    const unsigned long long all = (unsigned long long)c.tv_sec * 1000000000ull + (unsigned long long)c.tv_nsec;
+    const double whole = (double)(all - all_was) / 1e6; all_was = all; n++;
+    if (us >= limit) fprintf(stderr, "[TJ-SLOW] frame %u %.1f ms: main %.1f waited %.1f, renderer %.1f waited %.1f, all %.1f\n",
+                             n, (double)us / 1000, d[0][0], d[0][1], d[1][0], d[1][1], whole);
+}
+#endif
 static void tj_frame_ready()
 {
     if (!s_tj_shown_ns) return;
     const uint64_t us = (tj_frame_now_ns() - s_tj_shown_ns) / 1000;
+#ifdef __linux__
+    tj_slow_frame_log(us);
+#endif
     const uint32_t n = s_tj_frames.load(std::memory_order_relaxed);
     s_tj_frame_us[n % 64].store(us > 1000000 ? 1000000 : (uint32_t)us, std::memory_order_relaxed);
     s_tj_frames.store(n + 1, std::memory_order_release);
