@@ -2891,6 +2891,11 @@ int main(int argc, char* argv[])
 {
 #ifndef _WIN32
     TjExitSignals exit_signals;
+    /* The game bends its animals to their pose in a job chain made for two SPUs, and its main thread waits for it
+     * twice a frame: with a pack on screen that was half of every frame. Two lanes run it as on a PS3. Only that
+     * chain (ASKED); TJ_JOBCHAIN_LANES=1 goes back to one. */
+    setenv("TJ_JOBCHAIN_LANES", "2", 0);
+    setenv("TJ_JOBCHAIN_LANES_ASKED", "1", 0);
 #endif
 #ifdef _WIN32
     /* Before anything logs (see tj_redirect_std_stream_to_file). */
