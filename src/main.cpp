@@ -2896,6 +2896,9 @@ int main(int argc, char* argv[])
      * chain (ASKED); TJ_JOBCHAIN_LANES=1 goes back to one. */
     setenv("TJ_JOBCHAIN_LANES", "2", 0);
     setenv("TJ_JOBCHAIN_LANES_ASKED", "1", 0);
+    /* The command ring is reused as soon as the renderer has read it, as on a PS3, not only once it is all drawn: that
+     * wait was a quarter of the main thread's time on a busy street. TJ_FIFO_RING_SHARE=0 goes back. */
+    setenv("TJ_FIFO_RING_SHARE", "1", 0);
 #endif
 #ifdef _WIN32
     /* Before anything logs (see tj_redirect_std_stream_to_file). */
