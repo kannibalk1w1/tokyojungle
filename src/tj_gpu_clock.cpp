@@ -36,6 +36,7 @@ static std::atomic<int> s_on;
 #include <dirent.h>
 #include <algorithm>
 #include <map>
+#include <cmath>
 #include <string>
 #include <time.h>
 #include <vector>
@@ -110,6 +111,7 @@ void tell(const char* word)
 
 /* When to ask for the clock, called every half second with the draws a frame and the frame rate as a share of
  * the wanted one (at most 1). Separate from the thread so that a test can drive it. */
+constexpr float TJ_GPU_CLOCK_BUSY = 0.65f;
 struct governor {
     bool up = false;
     float share = 1;                    /* the frame rate's share, over the last seconds */
@@ -122,7 +124,8 @@ struct governor {
     float vain = 0; int vain_for = 0;   /* it did not help with this many draws: not again for a while */
 
     /* `work`: the longest frame of this half second, as a share of the time there is for one; below 0: none known */
-    bool step(bool on, float load, float now, float work = -1)      /* true: `up` changed */
+    /* `busy`: how much of the time the graphics chip worked lately (0 to 1); below 0: not known. */
+    bool step(bool on, float load, float now, float work = -1, float busy = -1)     /* true: `up` changed */
     {
         share += ((now > 0.87f ? now : 0.87f) - share) * 0.25f;     /* limited, so that a single hitch does not count */
         last[n++ % 4] = now;
@@ -146,6 +149,8 @@ struct governor {
         if (load < TJ_GPU_CLOCK_DRAWS) share = 1;
         late = share < 0.965f ? late + 1 : 0;
         if (!on || late < 5 || (vain_for && load < vain * 1.2f)) return false;
+        /* Slow for want of the processor, as with a pack of animals on screen: 3 to 5 W for nothing (up to 0.1.9). */
+        if (busy >= 0 && busy < TJ_GPU_CLOCK_BUSY) return false;
         quiet = since < 60 ? (quiet < 120 ? quiet * 2 : 120) : 16;      /* needed again soon: keep it for longer */
         before = real; at = load; held = light = late = 0; up = true;
         return true;
@@ -225,7 +230,7 @@ struct machine {
         glob_t g;
         if (!glob((s_gpu + "/hwmon/hwmon*").c_str(), 0, nullptr, &g)) { if (g.gl_pathc) hwmon = g.gl_pathv[0]; globfree(&g); }
     }
-    std::string line(bool in_game)
+    std::string line(bool in_game, float gpu)
     {
         std::vector<long> mhz;
         for (int i = 0; i < 8; i++) mhz.push_back(read_number("/sys/devices/system/cpu/cpu" + std::to_string(i) + "/cpufreq/scaling_cur_freq") / 1000);
@@ -252,7 +257,7 @@ struct machine {
         std::sort(busy.rbegin(), busy.rend()); busy.resize(5);
         char out[320];
         int n = snprintf(out, sizeof out, "; gpu %ld%% %ld MHz, cpu %ld MHz, %.1f W, %ld C, threads %d %d %d %d %d",
-                         read_number(s_gpu + "/gpu_busy_percent"), read_number(hwmon + "/freq1_input") / 1000000, (mhz[0] + mhz[1] + mhz[2] + mhz[3]) / 4,
+                         std::lround(gpu * 100), read_number(hwmon + "/freq1_input") / 1000000, (mhz[0] + mhz[1] + mhz[2] + mhz[3]) / 4,
                          (double)read_number(hwmon + "/power1_average") / 1e6, read_number(hwmon + "/temp1_input") / 1000, busy[0], busy[1], busy[2], busy[3], busy[4]);
         /* time 3 = night; weather 0 = heat, 5 = rain */
         if (in_game && vm_base) snprintf(out + n, sizeof out - (size_t)n, ", time %u weather %u smog %u", vm_read32(0xA701E0), vm_read32(0xA701E8), vm_read8(0xA701EC));
@@ -300,12 +305,15 @@ void* watch(void*)
     const char* save = getenv("TJ_CPU_SAVER");
     const bool saving = !save || strcmp(save, "0");
     governor g; machine m; saver c;
+    float busy = -1;                                    /* over the last two seconds or so */
     uint32_t seen = 0, times[64]; float longest = 0, sum = 0; int frames = 0;
     for (int said = 1; s_pipe >= 0; said++) {
         float load = 0, work = -1;                      /* draws a frame, over half a second; its longest frame */
         for (int i = 0; i < 5; i++) {
             const timespec tenth = { 0, 100000000 }; nanosleep(&tenth, nullptr);
             load += (float)rsx_vkb_guest_draws() / 5;
+            const float b = (float)read_number(s_gpu + "/gpu_busy_percent") / 100;
+            busy = busy < 0 ? b : busy + (b - busy) * 0.05f;
             const int count = tj_present_frame_times(&seen, times);
             const uint32_t mode = vm_base ? vm_read32(0xC0410C) : 1;    /* the game's own: a new picture every 1 or 2 VBlanks */
             const float period = mode == 2 ? 33333.f : 16667.f;
@@ -321,7 +329,7 @@ void* watch(void*)
             if (saving) cellSpursHostSetSpin(!c.at);    /* waits may poll only while the processor has no limit: 0.7 W */
         }
         const float fps = rsx_vkb_fps(), target = (float)tj_gpu_clock_target();
-        const bool changed = g.step(s_on, load, fps < target ? fps / target : 1.0f, work);
+        const bool changed = g.step(s_on, load, fps < target ? fps / target : 1.0f, work, busy);
         if (changed) {
             tell(g.up ? "up\n" : "auto\n");
             stay_awake(g.up);
@@ -329,7 +337,7 @@ void* watch(void*)
         if (talk && (changed || said % 10 == 0)) {
             fprintf(stderr, "[TJ-CLOCK] %s%s: %.0f draws, %.1f fps, frame %.0f%% longest %.0f%%, cpu limit %d%s%s\n", changed ? "now " : "", g.up ? "full" : "automatic", load, fps,
                     frames ? 100 * sum / (float)frames : 0, 100 * longest, saver::MHZ[c.at],
-                    changed && !g.up && g.vain_for == 120 ? " (did not help)" : "", m.line(load > 0).c_str());
+                    changed && !g.up && g.vain_for == 120 ? " (did not help)" : "", m.line(load > 0, busy).c_str());
             longest = sum = 0; frames = 0;
         }
     }

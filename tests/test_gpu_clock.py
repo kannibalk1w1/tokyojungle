@@ -49,6 +49,7 @@ int main(){
  {run r;r.go(40,450,1,1);r.go(1,450,.6f,.6f);r.go(40,450,1,1);ck("a single hitch is ignored",r.ups==0);}
  {run r;r.go(20,450,1,1);r.go(240,750,.83f,.975f);printf("  up after %.1f s\n",(r.at_up-20)*.5);ck("busy scene: up once and stays",r.ups==1&&r.flips==1&&r.at_up<26);r.go(60,450,1,1);ck("... and given back",!r.g.up&&r.flips==2);}
  {governor g;int t=0;for(;t<20;t++)g.step(true,750,.83f,1.1f);bool up=g.up;for(t=0;t<60;t++)g.step(true,750,1,.8f);bool kept=g.up;for(t=0;t<200&&g.up;t++)g.step(true,800,1,t==9?.9f:.3f);printf("  given back after %.1f s\n",t*.5);ck("as many draws, but easy frames: given back",up&&kept&&!g.up&&t<40);}
+ {governor g;int ups=0;for(int t=0;t<400;t++){g.step(true,600,.83f,1.2f,.35f);ups+=g.up;}ck("slow with an idle graphics chip: never asks",!ups);for(int t=0;t<10;t++)g.step(true,600,.83f,1.2f,.9f);ck("... with a busy one: asks",g.up);}
  {run r;r.go(200,560,.94f,.985f,.05f);ck("dips that come and go",r.ups<=2&&r.full>150);printf("  %d ups, full %d of 200\n",r.ups,r.full);}
  {run r;r.go(400,325,.86f,.88f);printf("  %d ups, %.0f%% of the time full\n",r.ups,r.full/4.0);ck("clock does not help: mostly left alone",r.full<60);}
  {run r;r.go(20,450,1,1);r.go(240,760,.78f,.86f);ck("very busy, 47 to 52 fps: kept",r.ups==1&&r.flips==1);}
@@ -70,6 +71,6 @@ int main(){
  }
  puts(bad?"FAILED":"ALL OK");return bad;}
 """
-open(d+"/g.cpp","w").write(GOVERNOR.replace("@GOVERNOR@",re.search(r"struct governor \{.*?\n\};",src,re.S)[0]).replace("@SAVER@",re.search(r"struct saver \{.*?\n\};",src,re.S)[0]+"\nconstexpr int saver::MHZ[];"))
+open(d+"/g.cpp","w").write(GOVERNOR.replace("@GOVERNOR@",re.search(r"constexpr float TJ_GPU_CLOCK_BUSY.*?\n\};",src,re.S)[0]).replace("@SAVER@",re.search(r"struct saver \{.*?\n\};",src,re.S)[0]+"\nconstexpr int saver::MHZ[];"))
 subprocess.run([os.environ.get("CXX","c++"),"-O1","-o",d+"/g",d+"/g.cpp"],check=True); bad+=subprocess.run([d+"/g"]).returncode
 sys.exit(1 if bad else 0)
