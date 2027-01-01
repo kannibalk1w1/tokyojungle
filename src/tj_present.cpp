@@ -1098,6 +1098,7 @@ void cellGcmTickVBlank(void);
 int cellGcm_complete_flip_ticket(const tj_gcm_flip_ticket* ticket);
 int cellGcm_flip_uses_vsync(void);
 void cellGcm_rsx_process_fifo(void);
+extern void (*cellGcm_drain_service)(void);
 int  cellGcm_take_flip_ticket(tj_gcm_flip_ticket* out_ticket);
 int  cellGcm_take_flip_ticket_timed(tj_gcm_flip_ticket* out_ticket,
                                      tj_gcm_flip_publication_timing* out_timing);
@@ -1339,6 +1340,32 @@ static void tj_flip_timeline_dump(void)
     t.dumped = 1;
 }
 
+/* TJ_MISSED=1: what the renderer thread did around a refresh that showed no new frame. t/T: the 60 Hz signal (outer loop /
+ * inside a drain, and how late it was), c: a frame shown, r: a frame ready, d/D: a drain begins (after the signal / outer),
+ * e: it ends, p: the present call begins. Times in ms before the line was written. */
+static uint64_t tj_frame_now_ns();
+static struct { uint64_t at; float v; char what; } s_tj_ev[256];
+static unsigned s_tj_ev_n;
+static bool tj_ev_on() { static const bool on = getenv("TJ_MISSED") != nullptr; return on; }
+static void tj_ev(char what, float v = -1)
+{
+    if (!tj_ev_on()) return;
+    /* drains that found nothing to do leave no trace */
+    if (what == 'e' && s_tj_ev_n && (s_tj_ev[(s_tj_ev_n - 1) % 256].what | 32) == 'd' && tj_frame_now_ns() - s_tj_ev[(s_tj_ev_n - 1) % 256].at < 50000) { s_tj_ev_n--; return; }
+    s_tj_ev[s_tj_ev_n++ % 256] = { tj_frame_now_ns(), v, what };
+}
+static void tj_ev_shown(uint64_t before, uint64_t now)
+{
+    if (!tj_ev_on() || !before || now - before < 25000000ull || now - before > 60000000ull) return;
+    char out[2400]; int n = 0;
+    for (unsigned k = s_tj_ev_n > 90 ? s_tj_ev_n - 90 : 0; k < s_tj_ev_n && n < 2300; k++) {
+        const auto& e = s_tj_ev[k % 256];
+        if (now - e.at > 70000000ull) continue;
+        n += snprintf(out + n, sizeof out - (size_t)n, e.v < 0 ? " %c%.1f" : " %c%.1f(%.1f)", e.what, (double)(now - e.at) / 1e6, (double)e.v);
+    }
+    fprintf(stderr, "[TJ-MISSED] %.1f ms at %.3f:%s\n", (double)(now - before) / 1e6, (double)now / 1e9, out);
+}
+
 /* How long each frame took: from the moment the one before it was shown until it was ready to be shown itself.
  * What is left until the next VBlank is time to spare; tj_gpu_clock.cpp sets the processor's clock by it. */
 static std::atomic<uint32_t> s_tj_frame_us[64], s_tj_frames;
@@ -1404,7 +1431,7 @@ int tj_present_frame_times(uint32_t* seen, uint32_t out[64])
 static int tj_present_complete_ticket(const tj_gcm_flip_ticket* ticket)
 {
     int completed = cellGcm_complete_flip_ticket(ticket);
-    s_tj_shown_ns = tj_frame_now_ns();
+    { const uint64_t before = s_tj_shown_ns; s_tj_shown_ns = tj_frame_now_ns(); tj_ev('c'); tj_ev_shown(before, s_tj_shown_ns); }
     static const bool trace = getenv("TJ_GCM_LABEL_TRACE") != nullptr;
     static unsigned reports = 0;
     if (trace && reports++ < 8)
@@ -1703,6 +1730,7 @@ static int tj_present_flip(int vblank, tj_gcm_flip_ticket* awaiting_vblank)
     }
 #ifdef TJ_ENABLE_VULKAN_BRIDGE
     else if (s_tj_vulkan) {
+        tj_ev('p');
         if (rsx_vkb_present_buffer(ticket.buffer_id) != 0) {
             s_tj_renderer_failed = 1;
             rsx_vkb_stats stats = {};
@@ -1744,7 +1772,7 @@ static int tj_present_flip(int vblank, tj_gcm_flip_ticket* awaiting_vblank)
         if (phase_hold) rsx_d3d12_backend_present_hold_arm(0);
     }
     tj_flip_timeline_present_return();
-    tj_frame_ready();
+    tj_frame_ready(); tj_ev('r');
     if (!vblank && cellGcm_flip_uses_vsync())
         *awaiting_vblank = ticket;
     else tj_present_complete_ticket(&ticket);
@@ -1924,6 +1952,7 @@ static uint32_t tj_present_fence_wait_service(void* opaque,
         tj_flip_timeline_tick(*context->qpc_active, due);
         tj_vblank_trace_fire(due, *context->qpc_active);
         tj_present_phase_tick(due, *context->qpc_active);
+        if (tj_ev_on()) tj_ev('T', (float)((double)(now - due) * 1e3 / (double)*context->frequency));
         cellGcmTickVBlank();
         context->ticket_serviced = 1;
         tj_present_complete_ticket(context->awaiting_vblank);
@@ -1950,6 +1979,14 @@ static uint32_t tj_present_fence_wait_service(void* opaque,
     }
     if (wait_ms > remaining_ms) wait_ms = remaining_ms;
     return wait_ms ? (uint32_t)wait_ms : 1;
+}
+
+/* The Vulkan renderer draws inside the drain, for up to 8 ms in a busy street. A VBlank due meanwhile came that much
+ * late, and the game lost the time from its next frame. TJ_VBLANK_IN_DRAIN=0: only between drains, as before. */
+static TjFenceVBlankServiceContext* s_tj_drain_context;
+static void tj_present_drain_service(void)
+{
+    if (s_tj_drain_context) tj_present_fence_wait_service(s_tj_drain_context, 2);
 }
 
 /* The hidden runner ends its owned process with Kill(). Explicit process-local
@@ -2111,6 +2148,9 @@ static DWORD WINAPI tj_present_thread(LPVOID kick_event_parameter)
     if (fence_vblank_service_enabled)
         fprintf(stderr,
                 "[TJ-FENCE-VBLANK-SERVICE] enabled=1 scope=outer_pending_vsync_drain\n");
+    const char* in_drain_request = getenv("TJ_VBLANK_IN_DRAIN");
+    const int vblank_in_drain = s_tj_vulkan && (!in_drain_request || strcmp(in_drain_request, "0") != 0);
+    if (vblank_in_drain) cellGcm_drain_service = tj_present_drain_service;
     const char* fifo_pulse_request = getenv("TJ_FENCE_VBLANK_FIFO_PULSE");
     const int fence_vblank_fifo_pulse = fence_vblank_service_enabled &&
         fifo_pulse_request && strcmp(fifo_pulse_request, "1") == 0;
@@ -2185,6 +2225,7 @@ static DWORD WINAPI tj_present_thread(LPVOID kick_event_parameter)
             tj_flip_timeline_tick(vblank_qpc_active, vblank_due);
             tj_vblank_trace_fire(vblank_due, vblank_qpc_active);
             tj_present_phase_tick(vblank_due, vblank_qpc_active);
+            if (tj_ev_on()) tj_ev('t', (float)((double)(now - vblank_due) * 1e3 / (double)vblank_clock_frequency));
             cellGcmTickVBlank();
             /* Consume the completed frame before releasing the guest into its
              * next SetFlip, then advance FIFO/user interrupts after that flip
@@ -2201,8 +2242,10 @@ static DWORD WINAPI tj_present_thread(LPVOID kick_event_parameter)
                 perf.ticks++;
             }
             segment_begin = perf_enabled ? tj_fifo_perf_now_ns(perf) : 0;
+            tj_ev('d');
             if (rsx_ok || headless)
                 tj_flip_timeline_drain();
+            tj_ev('e');
             if (perf_enabled) {
                 uint64_t elapsed = tj_fifo_perf_elapsed_ns(perf, segment_begin);
                 tj_fifo_perf_add_segment(perf.drain1_ns, perf.drain1_max_ns, elapsed);
@@ -2264,6 +2307,7 @@ static DWORD WINAPI tj_present_thread(LPVOID kick_event_parameter)
             }
             if (tj_present_outer_drain_allowed(pending_flip_pacing, &awaiting_vblank)) {
                 segment_begin = perf_enabled ? tj_fifo_perf_now_ns(perf) : 0;
+                tj_ev('D');
                 const int service_this_drain = fence_vblank_service_enabled && rsx_ok &&
                     !InterlockedCompareExchange(&g_tj_present_stop, 0, 0) &&
                     awaiting_vblank.generation && cellGcm_flip_uses_vsync();
@@ -2278,9 +2322,19 @@ static DWORD WINAPI tj_present_thread(LPVOID kick_event_parameter)
                     rsx_d3d12_backend_set_fence_wait_fifo_pulse(fence_vblank_fifo_pulse);
                     tj_flip_timeline_drain();
                     rsx_d3d12_backend_set_fence_wait_service(nullptr, nullptr);
+                } else if (vblank_in_drain && rsx_ok && awaiting_vblank.generation) {
+                    TjFenceVBlankServiceContext service_context = {
+                        &vblank_cadence, &vblank_qpc_active,
+                        &vblank_clock_frequency, &awaiting_vblank, &rsx_ok,
+                        &vblank_source, 0
+                    };
+                    s_tj_drain_context = &service_context;
+                    tj_flip_timeline_drain();
+                    s_tj_drain_context = nullptr;
                 } else {
                     tj_flip_timeline_drain();
                 }
+                tj_ev('e');
                 if (perf_enabled) {
                     uint64_t elapsed = tj_fifo_perf_elapsed_ns(perf, segment_begin);
                     tj_fifo_perf_add_segment(perf.drain2_ns, perf.drain2_max_ns, elapsed);
