@@ -23,6 +23,9 @@
  * off-tick frame's swap-chain Present until right after the next tick
  * (TjPresentPhase); tickets, completions and drains do not move.
  */
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -1367,8 +1370,14 @@ static void tj_slow_frame_log(uint64_t us)
     struct timespec c; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c);
     const unsigned long long all = (unsigned long long)c.tv_sec * 1000000000ull + (unsigned long long)c.tv_nsec;
     const double whole = (double)(all - all_was) / 1e6; all_was = all; n++;
-    if (us >= limit) fprintf(stderr, "[TJ-SLOW] frame %u %.1f ms: main %.1f waited %.1f, renderer %.1f waited %.1f, all %.1f\n",
-                             n, (double)us / 1000, d[0][0], d[0][1], d[1][0], d[1][1], whole);
+    struct rusage r; getrusage(RUSAGE_SELF, &r);
+    static long rw[4]; const long rn[4] = { r.ru_minflt, r.ru_majflt, r.ru_inblock, r.ru_nivcsw };
+    long rd[4]; for (int i = 0; i < 4; i++) { rd[i] = rn[i] - rw[i]; rw[i] = rn[i]; }
+    if (us < limit) return;
+    int mhz = 0; if (FILE* g = fopen("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", "r")) { if (fscanf(g, "%d", &mhz) != 1) mhz = 0; fclose(g); }
+    fprintf(stderr, "[TJ-SLOW] frame %u %.1f ms: main %.1f waited %.1f, renderer %.1f waited %.1f, all %.1f; at %.3f, faults %ld, from disk %ld, blocks %ld, pushed off %ld, %d MHz\n",
+                             n, (double)us / 1000, d[0][0], d[0][1], d[1][0], d[1][1], whole,
+                             (double)tj_frame_now_ns() / 1e9, rd[0], rd[1], rd[2], rd[3], mhz / 1000);
 }
 #endif
 static void tj_frame_ready()
